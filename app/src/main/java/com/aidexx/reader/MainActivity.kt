@@ -306,20 +306,14 @@ private fun AidexApp(vm: AidexViewModel) {
             }
 
     /*
-     * The main dashboard shows only the selected (primary) sensor. Filter the
-     * combined history to the selected serial so a replacement sensor doesn't
-     * stretch the graph across two sensors. (Dual Sensor Monitoring keeps its
-     * own two-sensor view.)
+     * The main dashboard shows a continuous history across sensor
+     * replacements. The database assigns real wall-clock timestamps to live
+     * and recovered readings, so a previous sensor stays visible as one
+     * continuous time-based graph. (Dual Sensor Monitoring keeps its own
+     * two-sensor comparison view.)
      */
     val selectedHistory =
-        combinedRecentHistory.filter {
-            selectedSerial != null &&
-                it.serial.equals(
-                    selectedSerial,
-                    ignoreCase =
-                        true
-                )
-        }
+        combinedRecentHistory
 
     /*
      * The selected sensor is owned by the 24/7 foreground monitoring scanner.
