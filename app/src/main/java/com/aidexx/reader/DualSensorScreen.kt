@@ -41,15 +41,39 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
     var fingerstick by remember { mutableStateOf("") }
     var confirmAdjustment by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     val old = history[oldSerial?.uppercase()].orEmpty()
     val next = history[newSerial?.uppercase()].orEmpty()
 
     LaunchedEffect(selected, replacement, oldSerial, newSerial) {
         while (true) {
+            nowMs = System.currentTimeMillis()
             vm.refreshOverlapComparison()
             delay(30_000L)
         }
     }
+
+    /*
+     * Show how much warm-up time remains for the replacement sensor until it
+     * produces its first verified post-warmup reading.
+     */
+    val newSensorWarmupRemainingMinutes: Int? =
+        if (
+            newSerial == null ||
+            next.any { it.valid && it.crcValid && !it.isWarmup }
+        ) {
+            null
+        } else {
+            vm.sensorActivationStartedAt(newSerial)?.let { startedAtMs ->
+                val remainingMs =
+                    startedAtMs +
+                        60L * 60_000L -
+                        nowMs
+                (remainingMs / 60_000L)
+                    .toInt()
+                    .takeIf { it > 0 }
+            }
+        }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -103,7 +127,9 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
             SensorOverlapGraph(
                 primary = if (graphMode == 1) emptyList() else old,
                 replacement = if (graphMode == 0) emptyList() else next,
-                hours = hours
+                hours = hours,
+                newSensorWarmupRemainingMinutes =
+                    newSensorWarmupRemainingMinutes
             )
             val oldReading = old.lastOrNull { it.valid && it.crcValid && !it.isWarmup }
             val newReading = next.lastOrNull { it.valid && it.crcValid && !it.isWarmup }
@@ -194,7 +220,8 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
 private fun SensorOverlapGraph(
     primary: List<AidexReading>,
     replacement: List<AidexReading>,
-    hours: Int
+    hours: Int,
+    newSensorWarmupRemainingMinutes: Int? = null
 ) {
     val oldColor = Color(0xFF4A90E2)
     val newColor = Color(0xFFFF9F43)
@@ -210,6 +237,14 @@ private fun SensorOverlapGraph(
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (primary.isNotEmpty()) Text("● Old sensor", color = oldColor)
                 if (replacement.isNotEmpty()) Text("● New sensor", color = newColor)
+            }
+            if (newSensorWarmupRemainingMinutes != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "New sensor warming up • ~$newSensorWarmupRemainingMinutes min remaining",
+                    color = newColor,
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
             Canvas(Modifier.fillMaxWidth().height(205.dp)) {
                 val left = 6f

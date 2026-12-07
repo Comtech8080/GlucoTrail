@@ -601,28 +601,12 @@ class AlarmMonitorService : Service() {
          */
         sensorJob = serviceScope.launch {
             scanner.sensors.collect { sensors ->
-                val sensor = sensors.firstOrNull {
-                    it.serial.equals(
-                        selectedSerial,
-                        ignoreCase = true
-                    )
-                } ?: return@collect
-
-                val previousAddress =
-                    selectedBleAddress
-
-                selectedBleAddress =
-                    sensor.address
-
-                historyDb.saveSensor(
-                    sensor
-                )
-
                 /*
                  * The scanner detects every AiDEX sensor, but only the selected
                  * primary feeds alarms/GATT. Persist the replacement sensor's
-                 * reading too, so Dual Sensor Monitoring and the combined graph
-                 * can show its data.
+                 * reading first and independently of the primary, so Dual Sensor
+                 * Monitoring keeps showing its data after the old (primary)
+                 * sensor stops advertising at end of life.
                  */
                 val replacementSerial =
                     getSharedPreferences(
@@ -662,6 +646,23 @@ class AlarmMonitorService : Service() {
                             )
                         }
                 }
+
+                val sensor = sensors.firstOrNull {
+                    it.serial.equals(
+                        selectedSerial,
+                        ignoreCase = true
+                    )
+                } ?: return@collect
+
+                val previousAddress =
+                    selectedBleAddress
+
+                selectedBleAddress =
+                    sensor.address
+
+                historyDb.saveSensor(
+                    sensor
+                )
 
                 if (
                     postWarmupRecoveryActive &&
