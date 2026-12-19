@@ -360,7 +360,7 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
                     val key = sensor.serial.uppercase()
                     _savedSensors.value =
                         _savedSensors.value.toMutableMap().apply {
-                            put(key, sensor)
+                            put(key, sensor.copy(reading = sensor.reading ?: get(key)?.reading))
                         }
                 }
             }
@@ -858,21 +858,71 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startScanning() = scanner.start()
     fun stopScanning() = scanner.stop()
-    fun activate(
-        device: BluetoothDevice,
+    private data class PendingActivation(val serial: String, val address: String, val primary: String?, val repair: Boolean)
+    private var pendingActivation: PendingActivation? = null
+
+    /** Revalidate the live serial/address and protected slots at the actual GATT boundary. */
+    fun activateConfirmed(
         serial: String,
-        preservePrimaryMonitoring: Boolean = false
-    ) {
-        // On replacement activation the primary sensor must remain active.
-        // Separate GATT clients may still be subject to Android BLE limits;
-        // this path requires real two-sensor hardware validation.
-        if (!preservePrimaryMonitoring) {
-            pauseContinuousMonitoringForActivation()
+        address: String,
+        expectedPrimary: String?,
+        repairSerial: String? = null
+    ): String? {
+        if (activation.value.stage !in setOf(
+                com.aidexx.reader.protocol.ActivationStage.IDLE,
+                com.aidexx.reader.protocol.ActivationStage.FAILED
+            )) return "Activation already in progress"
+        val primary = prefs.getString("selected_sensor_serial", null)
+        val replacement = prefs.getString("replacement_sensor_serial", null)
+        if (primary != expectedPrimary) return "Current sensor changed; review your selection again"
+        val target = SensorIdentification.exactMatch(serial, sensors.value, System.currentTimeMillis())
+            ?: return "Wait for one fresh Bluetooth match to the verified serial"
+        if (!SensorIdentification.same(address, target.address)) return "Bluetooth address changed; verify again"
+        val saved = savedSensors.value
+        val reason = SensorIdentification.blockReason(
+            target, primary, replacement, primary?.let { saved[it.uppercase()]?.address },
+            prefs.getString("replacement_sensor_address", null),
+            sensorActivationStartedAt(serial) != null || SensorIdentification.hasUsage(saved[serial.uppercase()]) ||
+                historyDb.loadLatestReading(serial)?.let { it.crcValid && it.sensorMinute > 0 } == true,
+            repairSerial
+        )
+        if (reason != null) return reason
+        val device = runCatching {
+            getApplication<Application>().getSystemService(BluetoothManager::class.java)
+                ?.adapter?.getRemoteDevice(target.address)
+        }.getOrNull() ?: return "Bluetooth device is unavailable"
+
+        // Never stop the primary service when starting a second sensor.
+        if (primary == null || repairSerial != null) pauseContinuousMonitoringForActivation()
+        pendingActivation = PendingActivation(target.serial, target.address, primary, repairSerial != null)
+        activator.start(device, target.serial)
+        return null
+    }
+
+    /** Only commit the originally confirmed slot after a successful handshake. */
+    fun finishConfirmedActivation(): String? {
+        val pending = pendingActivation ?: return "No confirmed activation is pending"
+        val state = activation.value
+        if (state.stage != com.aidexx.reader.protocol.ActivationStage.STARTED ||
+            !SensorIdentification.same(state.serial, pending.serial) ||
+            !SensorIdentification.same(state.address, pending.address)) return "Activation identity changed"
+        recordSensorActivation(pending.serial)
+        if (prefs.getString("selected_sensor_serial", null) != pending.primary ||
+            (!pending.repair && !prefs.getString("replacement_sensor_serial", null).isNullOrBlank())) {
+            cancelActivation()
+            return "Sensor started, but monitoring slots changed. Review Existing Sensor before selecting it."
         }
-        activator.start(device, serial)
+        if (pending.primary != null && !pending.repair) {
+            configureReplacementSensor(AidexSensor("AiDEX X-${pending.serial}", pending.serial, pending.address, -100, null))
+        } else {
+            selectSensor(pending.serial)
+        }
+        cancelActivation()
+        return null
     }
 
     fun cancelActivation() {
+        pendingActivation = null
         activator.cancel()
 
         AlarmMonitorController.sync(

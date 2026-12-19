@@ -485,7 +485,9 @@ class AidexBleScanner(private val context: Context) {
             serial = serial,
             address = address,
             rssi = state.rssi,
-            reading = reading
+            reading = reading,
+            lastAdvertisedAtMs = _sensors.value.firstOrNull { it.address == address }
+                ?.lastAdvertisedAtMs?.takeIf { receivedAtMs - it in 0..5_000L } ?: receivedAtMs
         )
 
         val updated = _sensors.value.toMutableList()
