@@ -19,6 +19,9 @@ object AidexBackgroundScanManager {
     private const val REQUEST_CODE =
         51750
 
+    private var registeredKey: Triple<String, String, String?>? = null
+
+    @Synchronized
     @SuppressLint("MissingPermission")
     fun start(
         context: Context,
@@ -160,6 +163,14 @@ object AidexBackgroundScanManager {
                 appContext
             )
 
+        val registrationKey = Triple(serial.uppercase(), address, replacementAddress)
+        if (registeredKey == registrationKey &&
+            ContinuousMonitoringStatus.read(appContext).backgroundScanActive) return true
+
+        // Android does not replace the existing filters when startScan is called
+        // again with the same PendingIntent. Re-register when either slot changes.
+        runCatching { scanner.stopScan(pendingIntent) }
+        registeredKey = null
         val result =
             runCatching {
                 scanner.startScan(
@@ -211,6 +222,7 @@ object AidexBackgroundScanManager {
         if (
             success
         ) {
+            registeredKey = registrationKey
             appContext
                 .getSharedPreferences(
                     "aidexx_reader",
@@ -231,10 +243,12 @@ object AidexBackgroundScanManager {
         return success
     }
 
+    @Synchronized
     @SuppressLint("MissingPermission")
     fun stop(
         context: Context
     ) {
+        registeredKey = null
         val appContext =
             context.applicationContext
 

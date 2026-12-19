@@ -14,6 +14,8 @@ import com.aidexx.reader.ble.AidexBleScanner
 import com.aidexx.reader.ble.AidexHistoryBackfillClient
 import com.aidexx.reader.ble.AidexLiveGattClient
 import com.aidexx.reader.ble.LiveGattStage
+import com.aidexx.reader.ble.ReplacementHandover
+import com.aidexx.reader.ble.ReplacementMonitorPolicy
 import com.aidexx.reader.ble.HistoryBackfillStage
 import com.aidexx.reader.data.AidexHistoryDatabase
 import com.aidexx.reader.data.CalibrationTimeline
@@ -45,6 +47,11 @@ class AlarmMonitorService : Service() {
 
     private lateinit var liveGatt:
         AidexLiveGattClient
+
+    // Secondary secure stream is independent of primary alarms and GlucoRing.
+    private lateinit var replacementGatt: AidexLiveGattClient
+    @Volatile private var replacementTarget: Pair<String, String>? = null
+    private var replacementStateJob: Job? = null
 
     private lateinit var glucoRing:
         GlucoRingBleAdvertiser
@@ -231,6 +238,37 @@ class AlarmMonitorService : Service() {
                     )
                 }
             }
+
+        replacementGatt = AidexLiveGattClient(applicationContext) { reading ->
+            val target = replacementTarget
+            if (target != null && reading.serial.equals(target.first, ignoreCase = true)) {
+                serviceScope.launch(Dispatchers.IO) {
+                    val prefs = getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                    if (replacementTarget != target ||
+                        !prefs.getString("replacement_sensor_serial", null).equals(target.first, true) ||
+                        !prefs.getString("replacement_sensor_address", null).equals(target.second, true) ||
+                        prefs.getString("selected_sensor_serial", null).equals(target.first, true) ||
+                        !reading.crcValid) return@launch
+                    historyDb.saveSensor(AidexSensor(
+                        name = "AiDEX X-${target.first}", serial = target.first,
+                        address = target.second, rssi = reading.rssi, reading = reading
+                    ))
+                    prefs.getString("selected_sensor_serial", null)?.let { primary ->
+                        ReplacementHandover.consider(applicationContext, historyDb, primary, target.first)
+                    }
+                }
+            }
+        }
+        replacementStateJob = serviceScope.launch {
+            replacementGatt.state.collect { state ->
+                val target = replacementTarget ?: return@collect
+                val prefs = getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                if (prefs.getString("replacement_sensor_serial", null).equals(target.first, true)) {
+                    prefs.edit().putString("replacement_gatt_status_serial", target.first)
+                        .putString("replacement_gatt_status", state.error ?: state.message).apply()
+                }
+            }
+        }
 
         liveGattStateJob =
             serviceScope.launch {
@@ -440,6 +478,7 @@ class AlarmMonitorService : Service() {
                 )
 
             liveGatt.stop()
+            stopReplacementMonitor()
 
             AidexBackgroundScanManager
                 .stop(
@@ -497,11 +536,13 @@ class AlarmMonitorService : Service() {
                     ?.isActive !=
                 true
 
-        if (
-            needsMonitoringRestart
-        ) {
+        // On handover, close the secondary session before starting the new primary.
+        if (serialChanged) stopReplacementMonitor()
+        if (needsMonitoringRestart) {
             restartMonitoring()
         }
+        syncReplacementMonitor()
+        if (!scannerPausedForHistory) ensureBackgroundWakeScan()
 
         if (
             intent?.action ==
@@ -990,6 +1031,12 @@ class AlarmMonitorService : Service() {
                         }
 
                         ensureBackgroundWakeScan()
+                    }
+
+                    // Manage the secondary client on the service main thread, never
+                    // restart the healthy primary connection to recover a replacement.
+                    serviceScope.launch(Dispatchers.Main.immediate) {
+                        syncReplacementMonitor()
                     }
 
                     if (
@@ -1542,6 +1589,36 @@ class AlarmMonitorService : Service() {
             )
     }
 
+    private fun stopReplacementMonitor() {
+        replacementTarget = null
+        replacementGatt.stop()
+    }
+
+    private fun syncReplacementMonitor() {
+        val prefs = getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+        val primary = prefs.getString("selected_sensor_serial", null)
+        val serial = prefs.getString("replacement_sensor_serial", null)?.trim()?.uppercase()
+        val address = prefs.getString("replacement_sensor_address", null)?.trim()?.uppercase()
+        val target = ReplacementMonitorPolicy.target(primary, selectedBleAddress, serial, address)
+        if (target == null) {
+            if (replacementTarget != null) stopReplacementMonitor()
+            return
+        }
+        if (replacementTarget != target) {
+            stopReplacementMonitor()
+            replacementTarget = target
+            replacementGatt.start(target.first, target.second)
+            return
+        }
+        val state = replacementGatt.state.value
+        when (ReplacementMonitorPolicy.action(state.stage, state.streaming,
+            state.lastPacketAtMs, System.currentTimeMillis())) {
+            ReplacementMonitorPolicy.Action.START -> replacementGatt.start(target.first, target.second)
+            ReplacementMonitorPolicy.Action.RESTART -> replacementGatt.restart()
+            ReplacementMonitorPolicy.Action.WAIT -> Unit
+        }
+    }
+
     private fun ensureBackgroundWakeScan() {
         AidexBackgroundScanManager
             .start(
@@ -1557,6 +1634,11 @@ class AlarmMonitorService : Service() {
     private suspend fun handleLiveGattReading(
         reading: AidexReading
     ) {
+        // A delayed callback from the old primary must never be attributed to
+        // the new primary after a handover.
+        if (!reading.serial.equals(selectedSerial, ignoreCase = true) ||
+            !getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                .getString("selected_sensor_serial", null).equals(reading.serial, true)) return
         val address =
             selectedBleAddress
                 ?: return
@@ -2060,7 +2142,10 @@ class AlarmMonitorService : Service() {
 
         scanner.stop()
 
-        liveGatt.stop()
+        replacementTarget = null
+        replacementStateJob?.cancel()
+        replacementGatt.close()
+        liveGatt.close()
 
         glucoRing.stop()
 

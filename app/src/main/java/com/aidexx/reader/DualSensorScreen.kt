@@ -30,7 +30,7 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
     val priorPrimary by vm.overlapOldSerial.collectAsState()
     val recordedReplacement by vm.overlapNewSerial.collectAsState()
     val oldSerial = priorPrimary ?: selected
-    val newSerial = recordedReplacement ?: replacement
+    val newSerial = replacement ?: recordedReplacement
     val calibrationHistory by vm.overlapCalibrations.collectAsState()
     val history by vm.historyBySerial.collectAsState()
     val comparison by vm.overlapComparison.collectAsState()
@@ -148,6 +148,11 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
                     }
                 }
             }
+            if (replacement != null && newReading == null && newSensorWarmupRemainingMinutes == null) {
+                Text("Warm-up time elapsed or unknown. Waiting for the first verified replacement reading.",
+                    color = MaterialTheme.colorScheme.error)
+                vm.replacementConnectionStatus(replacement)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
             newReading?.let { last ->
                 Text("New last valid reading: ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(last.receivedAtMs))}")
             }
@@ -252,7 +257,7 @@ private fun SensorOverlapGraph(
                 val x = { t: Long -> left + ((t - from).toFloat() / (now - from).toFloat()) * (size.width - 2 * left) }
                 val y = { v: Int -> bottom - (v - minimum).toFloat() / (maximum - minimum).toFloat() * (size.height - 10f) }
                 fun drawSeries(records: List<AidexReading>, color: Color) {
-                    if (records.size < 2) return
+                    if (records.isEmpty()) return
                     var path = Path()
                     var previous: AidexReading? = null
                     records.forEach { reading ->
@@ -264,6 +269,7 @@ private fun SensorOverlapGraph(
                         } else {
                             path.lineTo(px, py)
                         }
+                        drawCircle(color, radius = 3.5f, center = Offset(px, py))
                         previous = reading
                     }
                     drawPath(path, color, style = Stroke(width = 3f))

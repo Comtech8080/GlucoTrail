@@ -600,6 +600,12 @@ class AidexLiveGattClient(
         )
     }
 
+    /** Release the bond callback when the owning service is destroyed. */
+    fun close() {
+        stop()
+        runCatching { appContext.unregisterReceiver(bondReceiver) }
+    }
+
     private fun resetSession() {
         f001 =
             null
@@ -773,7 +779,7 @@ class AidexLiveGattClient(
                 newState: Int
             ) {
                 if (
-                    stopped
+                    stopped || g !== gatt
                 ) {
                     runCatching {
                         g.close()
@@ -841,6 +847,7 @@ class AidexLiveGattClient(
                 g: BluetoothGatt,
                 status: Int
             ) {
+                if (stopped || g !== gatt) return
                 touchTimeout()
 
                 if (
@@ -940,6 +947,7 @@ class AidexLiveGattClient(
                     BluetoothGattDescriptor,
                 status: Int
             ) {
+                if (stopped || g !== gatt) return
                 touchTimeout()
 
                 val descriptorUuid =
@@ -1153,6 +1161,7 @@ class AidexLiveGattClient(
                     BluetoothGattCharacteristic,
                 status: Int
             ) {
+                if (stopped || g !== gatt) return
                 touchTimeout()
 
                 if (
@@ -1216,6 +1225,7 @@ class AidexLiveGattClient(
                 value: ByteArray,
                 status: Int
             ) {
+                if (stopped || g !== gatt) return
                 touchTimeout()
 
                 if (
@@ -1367,6 +1377,7 @@ class AidexLiveGattClient(
                     BluetoothGattCharacteristic,
                 value: ByteArray
             ) {
+                if (stopped || g !== gatt) return
                 touchTimeout()
 
                 when (

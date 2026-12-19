@@ -193,6 +193,11 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Compare two independently saved raw sensor streams, never autocalibrate. */
+    fun replacementConnectionStatus(serial: String?): String? =
+        prefs.getString("replacement_gatt_status", null).takeIf {
+            serial != null && prefs.getString("replacement_gatt_status_serial", null).equals(serial, true)
+        }
+
     fun refreshOverlapComparison() {
         val primary = _overlapOldSerial.value ?: _selectedSerial.value ?: return
         val replacement = _overlapNewSerial.value ?: _replacementSerial.value ?: return
