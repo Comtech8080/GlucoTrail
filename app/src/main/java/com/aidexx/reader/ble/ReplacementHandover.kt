@@ -3,6 +3,7 @@ package com.aidexx.reader.ble
 import android.content.Context
 import com.aidexx.reader.alarm.AlarmMonitorController
 import com.aidexx.reader.data.AidexHistoryDatabase
+import com.aidexx.reader.data.PrimarySensorTimeline
 
 internal object ReplacementHandover {
     /**
@@ -45,6 +46,10 @@ internal object ReplacementHandover {
         prefs.edit()
             .putString("overlap_old_serial", selectedSerial)
             .putString("overlap_new_serial", replacementSerial)
+            .putString(PrimarySensorTimeline.PREF_KEY, PrimarySensorTimeline.change(
+                prefs.getString(PrimarySensorTimeline.PREF_KEY, null),
+                selectedSerial, replacementSerial, now
+            ))
             .putString("selected_sensor_serial", replacementSerial)
             .remove("replacement_sensor_serial")
             .remove("replacement_sensor_address")

@@ -26,6 +26,7 @@ import com.aidexx.reader.data.DailyPatternReport
 import com.aidexx.reader.data.GlucoseNote
 import com.aidexx.reader.data.NotePhotoStore
 import com.aidexx.reader.data.GlucosePeriodSummaryReport
+import com.aidexx.reader.data.PrimarySensorTimeline
 import com.aidexx.reader.data.SensorOverlapComparison
 import com.aidexx.reader.data.SensorUsageReport
 import com.aidexx.reader.data.TimeInRangeReport
@@ -83,6 +84,13 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
     )
     val selectedSerial: StateFlow<String?> = _selectedSerial.asStateFlow()
 
+    private val _primarySensorTimeline = MutableStateFlow(
+        PrimarySensorTimeline.restore(
+            prefs.getString(PrimarySensorTimeline.PREF_KEY, null), _selectedSerial.value
+        )
+    )
+    internal val primarySensorTimeline = _primarySensorTimeline.asStateFlow()
+
     private val _overlapOldSerial = MutableStateFlow(prefs.getString("overlap_old_serial", null))
     val overlapOldSerial: StateFlow<String?> = _overlapOldSerial.asStateFlow()
     private val _overlapNewSerial = MutableStateFlow(prefs.getString("overlap_new_serial", null))
@@ -90,6 +98,12 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
 
     // Background scan receiver can promote the next sensor while UI is open.
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "selected_sensor_serial" || key == PrimarySensorTimeline.PREF_KEY) {
+            _primarySensorTimeline.value = PrimarySensorTimeline.restore(
+                prefs.getString(PrimarySensorTimeline.PREF_KEY, null),
+                prefs.getString("selected_sensor_serial", null)
+            )
+        }
         if (key == "selected_sensor_serial") {
             val newPrimary = prefs.getString("selected_sensor_serial", null)
             if (_selectedSerial.value != newPrimary) {
@@ -615,7 +629,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectSensor(serial: String) {
         val normalized = serial.trim().uppercase()
-        prefs.edit().putString("selected_sensor_serial", normalized).apply()
+        prefs.edit()
+            .putString(PrimarySensorTimeline.PREF_KEY, PrimarySensorTimeline.change(
+                prefs.getString(PrimarySensorTimeline.PREF_KEY, null),
+                prefs.getString("selected_sensor_serial", null),
+                normalized, System.currentTimeMillis()
+            ))
+            .putString("selected_sensor_serial", normalized)
+            .apply()
         _selectedSerial.value = normalized
         _selectedSensorActivationStartedAtMs.value =
             prefs
@@ -658,7 +679,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
      * It only removes the currently selected sensor from the dashboard.
      */
     fun clearSelectedSensor() {
-        prefs.edit().remove("selected_sensor_serial").apply()
+        prefs.edit()
+            .putString(PrimarySensorTimeline.PREF_KEY, PrimarySensorTimeline.change(
+                prefs.getString(PrimarySensorTimeline.PREF_KEY, null),
+                prefs.getString("selected_sensor_serial", null),
+                null, System.currentTimeMillis()
+            ))
+            .remove("selected_sensor_serial")
+            .apply()
         _selectedSerial.value = null
         _selectedSensorActivationStartedAtMs.value = null
 

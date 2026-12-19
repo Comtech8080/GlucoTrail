@@ -62,6 +62,7 @@ import com.aidexx.reader.alarm.AlarmVoice
 import com.aidexx.reader.alarm.AlarmNotifications
 import com.aidexx.reader.alarm.AlarmSoundPlayer
 import com.aidexx.reader.alarm.ContinuousMonitoringStatus
+import com.aidexx.reader.data.PrimarySensorTimeline
 import com.aidexx.reader.data.CalibrationEvent
 import com.aidexx.reader.data.CalibrationTimeline
 import com.aidexx.reader.data.GlucoseNote
@@ -299,15 +300,12 @@ private fun AidexApp(vm: AidexViewModel) {
                 )
             }
 
-    /*
-     * The main dashboard shows a continuous history across sensor
-     * replacements. The database assigns real wall-clock timestamps to live
-     * and recovered readings, so a previous sensor stays visible as one
-     * continuous time-based graph. (Dual Sensor Monitoring keeps its own
-     * two-sensor comparison view.)
-     */
-    val selectedHistory =
-        combinedRecentHistory
+    // Only show readings from the sensor that was primary at each timestamp.
+    // Keep the original independent streams available for overlap comparison.
+    val primarySensorTimeline by vm.primarySensorTimeline.collectAsState()
+    val selectedHistory = remember(combinedRecentHistory, primarySensorTimeline, selectedSerial) {
+        PrimarySensorTimeline.filter(combinedRecentHistory, primarySensorTimeline, selectedSerial)
+    }
 
     /*
      * The selected sensor is owned by the 24/7 foreground monitoring scanner.
@@ -2906,6 +2904,7 @@ private fun HomeScreen(
                         )
 
                         GlucoseHistoryChart(
+                            vm = vm,
                             history =
                                 history,
                             notes =
@@ -3344,6 +3343,7 @@ private fun GlucoseDashboard(
                 )
 
                 GlucoseHistoryChart(
+                    vm = vm,
                     history =
                         history,
                     notes =
@@ -7438,6 +7438,7 @@ private fun GlucoseHero(
 
 @Composable
 private fun GlucoseHistoryChart(
+    vm: AidexViewModel,
     history: List<AidexReading>,
     notes: List<GlucoseNote>,
     rangeHours: Int,
@@ -7486,16 +7487,12 @@ private fun GlucoseHistoryChart(
         wallClockNowMs -
             rangeMs
 
+    val primarySensorTimeline by vm.primarySensorTimeline.collectAsState()
+    val selectedSerial by vm.selectedSerial.collectAsState()
     val allValidReadings =
-        remember(
-            history,
-            currentReading.sensorMinute,
-            currentReading.receivedAtMs,
-            currentReading.glucoseMgDl
-        ) {
-            (
-                history +
-                    currentReading
+        remember(history, currentReading, primarySensorTimeline, selectedSerial) {
+            PrimarySensorTimeline.filter(
+                history + currentReading, primarySensorTimeline, selectedSerial
             )
                 .filter {
                     it.crcValid &&
@@ -8520,11 +8517,9 @@ private fun GlucoseHistoryChart(
 
                         if (
                             previous != null &&
-                            reading.receivedAtMs -
-                                previous.receivedAtMs >
-                            INTERNAL_GRAPH_GAP_MINUTES
-                                .toLong() *
-                                60_000L
+                            (!previous.serial.equals(reading.serial, ignoreCase = true) ||
+                                reading.receivedAtMs - previous.receivedAtMs >
+                                INTERNAL_GRAPH_GAP_MINUTES.toLong() * 60_000L)
                         ) {
                             drawSegment()
                         }
