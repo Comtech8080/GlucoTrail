@@ -1,0 +1,108 @@
+name: Signed GlucoTrail 0.1.60.53 preview
+on:
+  push:
+    branches: [feature/verified-sensor-identification]
+    paths:
+      - '.github/workflows/preview-v0.1.60.53.yml'
+permissions:
+  contents: read
+concurrency:
+  group: glucotrail-preview-v0.1.60.53
+  cancel-in-progress: false
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify version and avoid replacing any existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Eq 'versionName[[:space:]]*=[[:space:]]*"0\.1\.60\.53"' app/build.gradle.kts
+          grep -Eq 'versionCode[[:space:]]*=[[:space:]]*132' app/build.gradle.kts
+          if gh release view v0.1.60.53 >/dev/null 2>&1; then
+            echo "::error::Version already released; refusing overwrite."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin refs/tags/v0.1.60.53 >/dev/null 2>&1; then
+            echo "::error::Version tag already exists; refusing overwrite."
+            exit 1
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Require existing signing credentials
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.GLUCOTRAIL_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.GLUCOTRAIL_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.GLUCOTRAIL_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.GLUCOTRAIL_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Signing credentials missing; cannot build in-place update."
+              exit 1
+            fi
+          done
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/glucotrail.jks"
+          chmod 600 "$RUNNER_TEMP/glucotrail.jks"
+      - name: Test and build signed production-ID preview APK
+        env:
+          GLUCOTRAIL_KEYSTORE: ${{ runner.temp }}/glucotrail.jks
+          GLUCOTRAIL_STORE_PASSWORD: ${{ secrets.GLUCOTRAIL_STORE_PASSWORD }}
+          GLUCOTRAIL_KEY_ALIAS: ${{ secrets.GLUCOTRAIL_KEY_ALIAS }}
+          GLUCOTRAIL_KEY_PASSWORD: ${{ secrets.GLUCOTRAIL_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools -p 'test_*.py'
+          sh ./gradlew testProductionDebugUnitTest lintProductionRelease assembleProductionRelease
+      - name: Verify APK and compare signer with installed-version release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/production/release -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk' -print -quit)
+          test -n "$APK"
+          SIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$SIGNER" verify --verbose "$APK"
+          gh release download v0.1.60.48 --pattern 'GlucoTrail-v0.1.60.48.apk' --dir "$RUNNER_TEMP/prior"
+          old=$("$SIGNER" verify --print-certs "$RUNNER_TEMP/prior/GlucoTrail-v0.1.60.48.apk" | grep -E '^Signer #[0-9]+ certificate SHA-256 digest:' | sort)
+          new=$("$SIGNER" verify --print-certs "$APK" | grep -E '^Signer #[0-9]+ certificate SHA-256 digest:' | sort)
+          test -n "$old"
+          test "$old" = "$new" || { echo "::error::Signer mismatch with v0.1.60.48; not publishing."; exit 1; }
+          python3 tools/package_release.py v0.1.60.53 --output app/build/outputs/apk/production/release --application-id com.aidexx.reader
+          test -f dist/GlucoTrail-v0.1.60.53.apk
+          test -f dist/GlucoTrail-v0.1.60.53.apk.sha256
+          test -f dist/update.json
+      - name: Publish opt-in preview (Dev channel, production application ID)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          ## GlucoTrail 0.1.60.53 preview
+          - Fix the shared header so Home, Notes, Dashboard and Settings remain usable on narrow screens.
+          - Use fixed 48dp touch targets, accessible vector icons, and a responsive two-row fallback for narrow windows and large fonts.
+          - Preserve sensor handover, alarms, launcher icon, and historical glucose data unchanged.
+
+          Opt-in preview for the existing production application ID. Automated tests, lint, APK signing and signer continuity must pass before publishing. Physical dual-sensor handover and upgrade testing remain outstanding. Do not rely on this experimental build as the sole glucose or alarm source. Use manufacturer-approved monitoring and confirm unexpected readings with a meter. Automatic handover remains opt-in.
+          NOTES
+          gh release create v0.1.60.53 dist/GlucoTrail-v0.1.60.53.apk dist/GlucoTrail-v0.1.60.53.apk.sha256 dist/update.json --target "$GITHUB_SHA" --title 'GlucoTrail v0.1.60.53 Preview' --notes-file "$RUNNER_TEMP/release-notes.md" --prerelease --latest=false
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/glucotrail.jks"

@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
@@ -82,6 +83,21 @@ import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+@Composable
+private fun HeaderActionButton(icon: Int, description: String, onClick: () -> Unit) {
+    OutlinedIconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp),
+        shape = CircleShape
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = description,
+            modifier = Modifier.size(24.dp)
+        )
+    }
+}
 
 private val AidexGreen = Color(0xFF73D338)
 private val AidexGreenDark = Color(0xFF2F7D32)
@@ -403,322 +419,300 @@ private fun AidexApp(vm: AidexViewModel) {
                 .then(trailBackdrop())
                 .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                Row(
-                    verticalAlignment =
-                        Alignment.CenterVertically,
-                    horizontalArrangement =
-                        Arrangement.spacedBy(
-                            4.dp
-                        )
-                ) {
-                    if (
-                        screen !=
-                        Screen.HOME
+                val showHome = screen != Screen.HOME
+                val hasSensor = selectedSerial != null
+                val singleRow = HeaderLayoutPolicy.useSingleRow(
+                    maxWidth.value, LocalDensity.current.fontScale, showHome, hasSensor
+                )
+                val navigation: @Composable (Modifier) -> Unit = { modifier ->
+                    Row(
+                        modifier = modifier,
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        TextButton(
-                            onClick = {
-                                if (
-                                    screen ==
-                                    Screen.START
-                                ) {
-                                    vm.cancelActivation()
-                                    activationRepairMode =
+                        if (showHome) {
+                            HeaderActionButton(
+                                icon = R.drawable.ic_header_home,
+                                description = "Home",
+                                onClick = {
+                                    if (screen == Screen.START) {
+                                        vm.cancelActivation()
+                                        activationRepairMode = false
+                                    }
+                                    screen = Screen.HOME
+                                }
+                            )
+                        }
+                        Text(
+                            "GlucoTrail",
+                            modifier = Modifier.weight(1f),
+                            style = if (showHome) MaterialTheme.typography.titleLarge
+                                else MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                val actions: @Composable () -> Unit = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasSensor) {
+                            HeaderActionButton(
+                                icon = R.drawable.ic_header_notes,
+                                description = "Notes",
+                                onClick = { screen = Screen.NOTES }
+                            )
+                            HeaderActionButton(
+                                icon = R.drawable.ic_header_dashboard,
+                                description = "Dashboard",
+                                onClick = { screen = Screen.DASHBOARD }
+                            )
+                        }
+                        Box {
+                            HeaderActionButton(
+                                icon = R.drawable.ic_header_settings,
+                                description = "Settings",
+                                onClick = { settingsExpanded = true }
+                            )
+                            DropdownMenu(
+                                expanded =
+                                    settingsExpanded,
+                                onDismissRequest = {
+                                    settingsExpanded =
                                         false
                                 }
-
-                                screen =
-                                    Screen.HOME
-                            }
-                        ) {
-                            Text(
-                                "‹ Home"
-                            )
-                        }
-                    }
-
-                    Text(
-                        "GlucoTrail",
-                        style =
-                            MaterialTheme
-                                .typography
-                                .headlineMedium,
-                        fontWeight =
-                            FontWeight.Bold
-                    )
-                }
-
-                Row(
-                    horizontalArrangement =
-                        Arrangement.spacedBy(
-                            6.dp
-                        ),
-                    verticalAlignment =
-                        Alignment.CenterVertically
-                ) {
-                    if (
-                        selectedSerial !=
-                        null
-                    ) {
-                        OutlinedIconButton(
-                            onClick = {
-                                screen =
-                                    Screen.NOTES
-                            },
-                            shape =
-                                CircleShape
-                        ) {
-                            Text(
-                                "✎",
-                                style =
-                                    MaterialTheme
-                                        .typography
-                                        .titleLarge
-                            )
-                        }
-
-                        OutlinedIconButton(
-                            onClick = {
-                                screen =
-                                    Screen.DASHBOARD
-                            },
-                            shape =
-                                CircleShape
-                        ) {
-                            Text(
-                                "▦",
-                                style =
-                                    MaterialTheme
-                                        .typography
-                                        .titleLarge
-                            )
-                        }
-                    }
-
-                    Box {
-                        OutlinedIconButton(
-                            onClick = { settingsExpanded = true },
-                            shape = CircleShape
-                        ) {
-                            Text("⚙", style = MaterialTheme.typography.titleLarge)
-                        }
-
-                    DropdownMenu(
-                        expanded =
-                            settingsExpanded,
-                        onDismissRequest = {
-                            settingsExpanded =
-                                false
-                        }
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Sensor  ›"
-                                )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.SETTINGS_SENSOR
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = { Text("Dual Sensor Monitoring") },
-                            onClick = {
-                                settingsExpanded = false
-                                screen = Screen.DUAL_SENSOR
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Diagnostics"
-                                )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.DIAGNOSTICS
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "24/7 Monitoring"
-                                )
-                            },
-                            enabled =
-                                selectedSerial !=
-                                    null,
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                showContinuousMonitoringDialog =
-                                    true
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = { Text("Fitness") },
-                            onClick = { settingsExpanded = false; screen = Screen.FITNESS }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Fitness Settings") },
-                            onClick = { settingsExpanded = false; screen = Screen.SETTINGS_FITNESS }
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("Insulin Settings") },
-                            onClick = { settingsExpanded = false; screen = Screen.SETTINGS_INSULIN }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Glucose  ›"
-                                )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.SETTINGS_GLUCOSE
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "GlucoRing  ›"
-                                )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.SETTINGS_GLUCORING
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (
-                                        calibrationEvents
-                                            .lastOrNull()
-                                            ?.offsetMgDl !=
-                                        null &&
-                                        calibrationEvents
-                                            .lastOrNull()
-                                            ?.offsetMgDl !=
-                                        0
-                                    ) {
-                                        "Calibration ✓"
-                                    } else {
-                                        "Calibration"
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Sensor  ›"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.SETTINGS_SENSOR
                                     }
                                 )
-                            },
-                            enabled =
-                                rawSelectedSensor
-                                    ?.reading !=
-                                null,
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                showCalibrationDialog =
-                                    true
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Alarm Settings"
+        
+                                DropdownMenuItem(
+                                    text = { Text("Dual Sensor Monitoring") },
+                                    onClick = {
+                                        settingsExpanded = false
+                                        screen = Screen.DUAL_SENSOR
+                                    }
                                 )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                showAlarmSettingsDialog =
-                                    true
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "A1C Estimate"
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Diagnostics"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.DIAGNOSTICS
+                                    }
                                 )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                showA1cEstimateDialog =
-                                    true
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = { Text("App Updates  ›") },
-                            onClick = {
-                                settingsExpanded = false
-                                context.startActivity(Intent(context, com.aidexx.reader.updates.AppUpdatesActivity::class.java))
-                            }
-                        )
-
-                        HorizontalDivider()
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Data & Backup  ›"
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "24/7 Monitoring"
+                                        )
+                                    },
+                                    enabled =
+                                        selectedSerial !=
+                                            null,
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        showContinuousMonitoringDialog =
+                                            true
+                                    }
                                 )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.SETTINGS_BACKUP
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Appearance  ›"
+        
+                                DropdownMenuItem(
+                                    text = { Text("Fitness") },
+                                    onClick = { settingsExpanded = false; screen = Screen.FITNESS }
                                 )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.SETTINGS_APPEARANCE
+                                DropdownMenuItem(
+                                    text = { Text("Fitness Settings") },
+                                    onClick = { settingsExpanded = false; screen = Screen.SETTINGS_FITNESS }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Insulin Settings") },
+                                    onClick = { settingsExpanded = false; screen = Screen.SETTINGS_INSULIN }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Glucose  ›"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.SETTINGS_GLUCOSE
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "GlucoRing  ›"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.SETTINGS_GLUCORING
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (
+                                                calibrationEvents
+                                                    .lastOrNull()
+                                                    ?.offsetMgDl !=
+                                                null &&
+                                                calibrationEvents
+                                                    .lastOrNull()
+                                                    ?.offsetMgDl !=
+                                                0
+                                            ) {
+                                                "Calibration ✓"
+                                            } else {
+                                                "Calibration"
+                                            }
+                                        )
+                                    },
+                                    enabled =
+                                        rawSelectedSensor
+                                            ?.reading !=
+                                        null,
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        showCalibrationDialog =
+                                            true
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Alarm Settings"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        showAlarmSettingsDialog =
+                                            true
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "A1C Estimate"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        showA1cEstimateDialog =
+                                            true
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = { Text("App Updates  ›") },
+                                    onClick = {
+                                        settingsExpanded = false
+                                        context.startActivity(Intent(context, com.aidexx.reader.updates.AppUpdatesActivity::class.java))
+                                    }
+                                )
+        
+                                HorizontalDivider()
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Data & Backup  ›"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.SETTINGS_BACKUP
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Appearance  ›"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.SETTINGS_APPEARANCE
+                                    }
+                                )
                             }
-                        )
+                        }
                     }
+                }
+                if (singleRow) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        navigation(Modifier.weight(1f))
+                        actions()
+                    }
+                } else {
+                    // Keep every action visible on narrow windows or with enlarged text.
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        navigation(Modifier.fillMaxWidth())
+                        actions()
                     }
                 }
             }
