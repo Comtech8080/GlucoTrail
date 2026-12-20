@@ -7449,24 +7449,18 @@ private fun GlucoseHistoryChart(
 
     val primarySensorTimeline by vm.primarySensorTimeline.collectAsState()
     val selectedSerial by vm.selectedSerial.collectAsState()
+    val replacementSerial by vm.replacementSerial.collectAsState()
+    val storedHistory by vm.combinedRecentHistory.collectAsState()
     val allValidReadings =
-        remember(history, currentReading, primarySensorTimeline, selectedSerial) {
-            PrimarySensorTimeline.filter(
-                history + currentReading, primarySensorTimeline, selectedSerial
+        remember(storedHistory, history, currentReading, primarySensorTimeline, selectedSerial,
+            replacementSerial, wallClockNowMs) {
+            PrimarySensorTimeline.chartHistory(
+                storedHistory + history + currentReading, primarySensorTimeline,
+                selectedSerial, replacementSerial, wallClockNowMs
             )
-                .filter {
-                    it.crcValid &&
-                        it.valid &&
-                        !it.isWarmup
-                }
-                .associateBy {
-                    "${it.serial.uppercase()}:${it.sensorMinute}"
-                }
-                .values
-                .sortedBy {
-                    it.receivedAtMs
-                }
         }
+    fun isRecovered(reading: AidexReading): Boolean =
+        !PrimarySensorTimeline.isPrimaryAt(reading, primarySensorTimeline)
 
     val latestReading =
         allValidReadings.maxByOrNull {
@@ -7477,7 +7471,7 @@ private fun GlucoseHistoryChart(
         allValidReadings
             .asSequence()
             .filter {
-                it.serial.equals(
+                !isRecovered(it) && it.serial.equals(
                     currentReading.serial,
                     ignoreCase =
                         true
@@ -7770,6 +7764,16 @@ private fun GlucoseHistoryChart(
                     MaterialTheme
                         .colorScheme
                         .onSurfaceVariant
+            )
+        }
+
+        val recoveredColor = Color(0xFFFFB74D)
+        if (points.any { isRecovered(it) }) {
+            Text(
+                "Orange: verified replacement history (gap fill only)",
+                color = recoveredColor,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(top = 4.dp)
             )
         }
 
@@ -8395,8 +8399,7 @@ private fun GlucoseHistoryChart(
                                 segment.first()
 
                             drawCircle(
-                                color =
-                                    pointColor,
+                                color = if (isRecovered(only)) recoveredColor else pointColor,
                                 radius =
                                     7f,
                                 center =
@@ -8453,8 +8456,7 @@ private fun GlucoseHistoryChart(
                         drawPath(
                             path =
                                 path,
-                            color =
-                                lineColor,
+                            color = if (isRecovered(segment.first())) recoveredColor else lineColor,
                             style =
                                 Stroke(
                                     width =
@@ -8478,6 +8480,7 @@ private fun GlucoseHistoryChart(
                         if (
                             previous != null &&
                             (!previous.serial.equals(reading.serial, ignoreCase = true) ||
+                                isRecovered(previous) != isRecovered(reading) ||
                                 reading.receivedAtMs - previous.receivedAtMs >
                                 INTERNAL_GRAPH_GAP_MINUTES.toLong() * 60_000L)
                         ) {
@@ -8495,8 +8498,7 @@ private fun GlucoseHistoryChart(
                         ?.let {
                                 last ->
                             drawCircle(
-                                color =
-                                    pointColor,
+                                color = if (isRecovered(last)) recoveredColor else pointColor,
                                 radius =
                                     11f,
                                 center =
@@ -8804,7 +8806,7 @@ private fun GlucoseHistoryChart(
                                                     .glucoseMgDl
                                                     .toDouble()
                                             )
-                                    }",
+                                    }${if (isRecovered(selected)) " • Replacement" else ""}",
                                 modifier =
                                     Modifier.padding(
                                         horizontal =
