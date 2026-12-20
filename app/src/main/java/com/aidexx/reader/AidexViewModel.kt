@@ -93,6 +93,8 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
         if (key == "selected_sensor_serial") {
             val newPrimary = prefs.getString("selected_sensor_serial", null)
             if (_selectedSerial.value != newPrimary) {
+                _calibrationEvents.value = emptyList()
+                _selectedSensorActivationStartedAtMs.value = null
                 _selectedSerial.value = newPrimary
                 newPrimary?.let { serial ->
                     viewModelScope.launch(Dispatchers.IO) {
@@ -1385,11 +1387,8 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadCalibrations(
         serial: String
     ) {
-        _calibrationEvents.value =
-            historyDb
-                .loadCalibrations(
-                    serial
-                )
+        val events = historyDb.loadCalibrations(serial)
+        if (_selectedSerial.value.equals(serial, true)) _calibrationEvents.value = events
     }
 
     private fun loadNotes(
@@ -1415,6 +1414,7 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
                 val cutover = prefs.getLong("handover_primary_cutover_ms", 0L)
                 when {
                     reading.serial.equals(replacement, true) -> false
+                    next != null && !next.equals(primary, true) && reading.serial.equals(next, true) -> false
                     cutover > 0 && next.equals(primary, true) && reading.serial.equals(next, true) ->
                         reading.receivedAtMs >= cutover
                     cutover > 0 && next.equals(primary, true) && reading.serial.equals(old, true) ->

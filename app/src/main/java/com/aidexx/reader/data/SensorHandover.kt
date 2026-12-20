@@ -73,7 +73,9 @@ object SensorHandover {
         val oldAt = listOfNotNull(oldLast, oldDirect).maxOrNull()
         val candidates = decode(p.getString(key(next), null))
         val decision = SensorHandoverPolicy.evaluate(now, oldAt, candidates)
-        if (!decision.ready) return blocked("${decision.reason} • replacement ${decision.sampleCount}/3")
+        val oldAge = oldAt?.let { ((now - it) / 60_000L).toString() } ?: "unknown"
+        val newAge = candidates.maxOfOrNull { it.atMs }?.let { ((now - it) / 60_000L).toString() } ?: "unknown"
+        if (!decision.ready) return blocked("${decision.reason} • primary age: $oldAge min • replacement age: $newAge min • verified: ${decision.sampleCount}/3")
         val latest = database.loadLatestVerifiedReading(next)
             ?: return blocked("Replacement history unavailable")
         if (!SensorOverlapComparison.eligible(latest, now) ||
@@ -90,7 +92,7 @@ object SensorHandover {
             .remove("replacement_sensor_serial").remove("replacement_sensor_address")
             .putBoolean("replacement_auto_handover", false)
             .putLong("handover_completed_at_ms", now)
-            .putLong("handover_primary_cutover_ms", latest.receivedAtMs)
+            .putLong("handover_primary_cutover_ms", (oldAt ?: latest.receivedAtMs) + 1L)
             .putString("handover_status", decision.reason)
             .apply()
         // Route a current verified replacement reading immediately, without waiting for GATT.

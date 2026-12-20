@@ -256,7 +256,7 @@ private fun AidexApp(vm: AidexViewModel) {
                                         reading =
                                             reading,
                                         events =
-                                            calibrationEvents
+                                            calibrationEvents.filter { it.serial.equals(reading.serial, true) }
                                     )
                             }
                 )

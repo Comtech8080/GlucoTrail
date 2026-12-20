@@ -538,6 +538,7 @@ class AlarmMonitorService : Service() {
         historyBackfill.cancel()
         liveGatt.stop()
         scannerPausedForHistory = false
+        recentRecoveryInFlight = false
         lastGapCheckAtMs = 0L
         AidexBackgroundScanManager.stop(applicationContext)
         scanner.stop()
@@ -1676,7 +1677,7 @@ class AlarmMonitorService : Service() {
                     events =
                         historyDb
                             .loadCalibrations(
-                                selectedSerial
+                                serial
                             )
                 )
 

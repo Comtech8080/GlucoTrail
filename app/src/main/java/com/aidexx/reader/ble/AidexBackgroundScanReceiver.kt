@@ -201,6 +201,7 @@ class AidexBackgroundScanReceiver :
                     return@forEach
                 }
 
+                if (!prefs.getString("selected_sensor_serial", null).equals(matchedSerial, true)) return@forEach
                 ContinuousMonitoringStatus
                     .markBackgroundPacket(
                         context =
