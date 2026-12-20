@@ -1,5 +1,10 @@
 package com.aidexx.reader
 
+import android.content.Context
+import android.content.SharedPreferences
+import android.view.Window
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,6 +47,52 @@ fun trailColors(mode: AppThemeMode, systemDark: Boolean): ColorScheme {
         surfaceTint=palette[0], outline=palette[5].copy(alpha=.55f), outlineVariant=palette[5].copy(alpha=.22f),
         surfaceContainerLowest=palette[1], surfaceContainerLow=palette[2], surfaceContainer=palette[2],
         surfaceContainerHigh=palette[3], surfaceContainerHighest=palette[3])
+}
+
+// Both activities use the exact same palette, typography, shapes and system bar contrast.
+@Composable
+fun GlucoTrailTheme(mode: AppThemeMode, window: Window, content: @Composable () -> Unit) {
+    val systemDark = isSystemInDarkTheme()
+    val useDark = mode.isDark(systemDark)
+    SideEffect {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !useDark
+            isAppearanceLightNavigationBars = !useDark
+        }
+    }
+    val typography = Typography().let { base ->
+        if (mode == AppThemeMode.CLINICAL_CLEAR) base.copy(
+            bodySmall = base.bodyMedium, labelSmall = base.labelMedium,
+            bodyMedium = base.bodyLarge, titleMedium = base.titleLarge
+        ) else base
+    }
+    CompositionLocalProvider(LocalTrailTheme provides mode) {
+        MaterialTheme(
+            colorScheme = trailColors(mode, systemDark),
+            typography = typography,
+            shapes = Shapes(medium = RoundedCornerShape(18.dp), large = RoundedCornerShape(22.dp)),
+            content = content
+        )
+    }
+}
+
+// Read the same persisted choice as AidexViewModel without constructing another sensor ViewModel.
+@Composable
+fun rememberSavedTrailTheme(context: Context): AppThemeMode {
+    val prefs = remember(context) { context.getSharedPreferences("aidexx_reader", Context.MODE_PRIVATE) }
+    fun readMode(): AppThemeMode = runCatching {
+        AppThemeMode.valueOf(prefs.getString("theme_mode", AppThemeMode.SYSTEM.name) ?: AppThemeMode.SYSTEM.name)
+    }.getOrDefault(AppThemeMode.SYSTEM)
+    var mode by remember(prefs) { mutableStateOf(readMode()) }
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == "theme_mode") mode = readMode()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        mode = readMode()
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return mode
 }
 
 @Composable
