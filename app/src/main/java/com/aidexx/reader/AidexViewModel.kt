@@ -107,6 +107,8 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
         if (key == "selected_sensor_serial") {
             val newPrimary = prefs.getString("selected_sensor_serial", null)
             if (_selectedSerial.value != newPrimary) {
+                _calibrationEvents.value = emptyList()
+                _selectedSensorActivationStartedAtMs.value = null
                 _selectedSerial.value = newPrimary
                 newPrimary?.let { serial ->
                     viewModelScope.launch(Dispatchers.IO) {
@@ -114,10 +116,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
                         loadCalibrations(serial)
                         resolveSelectedSensorActivationStart(serial)
                         loadCombinedRecentHistory()
+                        refreshSavedSensors()
+                        refreshOverlapComparison()
                     }
                 }
             }
         }
+        if (key == "overlap_old_serial") _overlapOldSerial.value = prefs.getString(key, null)
+        if (key == "overlap_new_serial") _overlapNewSerial.value = prefs.getString(key, null)
         if (key == "replacement_sensor_serial") {
             _replacementSerial.value = prefs.getString("replacement_sensor_serial", null)
         }
@@ -175,6 +181,7 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
         val address = sensor.address.trim().uppercase()
         require(serial.isNotBlank() && address.isNotBlank())
         require(!serial.equals(_selectedSerial.value, ignoreCase = true))
+        com.aidexx.reader.data.SensorHandover.resetReplacement(getApplication<Application>(), serial)
         prefs.edit()
             .putString("replacement_sensor_serial", serial)
             .putString("replacement_sensor_address", address)
@@ -207,6 +214,9 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Compare two independently saved raw sensor streams, never autocalibrate. */
+    fun handoverStatus(): String = com.aidexx.reader.data.SensorHandover.diagnostic(getApplication<Application>())
+    fun handoverCompletedAt(): Long? = prefs.getLong("handover_completed_at_ms", 0L).takeIf { it > 0L }
+
     fun replacementConnectionStatus(serial: String?): String? =
         prefs.getString("replacement_gatt_status", null).takeIf {
             serial != null && prefs.getString("replacement_gatt_status_serial", null).equals(serial, true)
@@ -369,17 +379,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
                         reading.valid &&
                         !reading.isWarmup
                     ) {
-                        appendRecentReading(reading)
-                        appendAdvertisementBackfillToMemory(
-                            reading
-                        )
+                        loadRecentHistory(reading.serial)
 
                     }
 
                     val key = sensor.serial.uppercase()
                     _savedSensors.value =
                         _savedSensors.value.toMutableMap().apply {
-                            put(key, sensor.copy(reading = sensor.reading ?: get(key)?.reading))
+                            put(key, historyDb.loadSavedSensors().firstOrNull { it.serial.equals(key, true) } ?: sensor)
                         }
                 }
             }
@@ -414,6 +421,7 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
                         _selectedSerial.value
                             ?.uppercase()
 
+                    if (selected != event.serial) refreshSavedSensors()
                     if (
                         selected ==
                         event.serial
@@ -1464,11 +1472,8 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadCalibrations(
         serial: String
     ) {
-        _calibrationEvents.value =
-            historyDb
-                .loadCalibrations(
-                    serial
-                )
+        val events = historyDb.loadCalibrations(serial)
+        if (_selectedSerial.value.equals(serial, true)) _calibrationEvents.value = events
     }
 
     private fun loadNotes(

@@ -11,6 +11,7 @@ import com.aidexx.reader.alarm.ContinuousMonitoringStatus
 import com.aidexx.reader.alarm.GlucoseAlarmEvaluator
 import com.aidexx.reader.data.AidexHistoryDatabase
 import com.aidexx.reader.data.CalibrationTimeline
+import com.aidexx.reader.data.SensorHandover
 import com.aidexx.reader.protocol.AidexAdvertisementParser
 import com.aidexx.reader.protocol.AidexReading
 import com.aidexx.reader.protocol.AidexSensor
@@ -100,6 +101,8 @@ class AidexBackgroundScanReceiver :
                 ?.uppercase()
                 ?: return
 
+        if (!prefs.getString("background_scan_serial", null).equals(selectedSerial, true)) return
+
         val expectedAddress =
             prefs.getString(
                 "background_scan_address",
@@ -156,7 +159,7 @@ class AidexBackgroundScanReceiver :
                 }
                 val matchedSerial =
                     if (isPrimary) selectedSerial else replacementSerial!!
-                val reading =
+                val rawReading =
                     newestReading(
                         serial =
                             matchedSerial,
@@ -181,25 +184,23 @@ class AidexBackgroundScanReceiver :
                         rssi =
                             result.rssi,
                         reading =
-                            reading
+                            rawReading
                     )
 
                 database.saveSensor(
                     sensor
                 )
 
+                val reading = database.loadLatestVerifiedReading(matchedSerial)
+                    ?.takeIf { it.sensorMinute == rawReading.sensorMinute } ?: rawReading
+
                 if (!isPrimary) {
                     // The new sensor's packets are kept as distinct history;
                     // alarms and monitoring status still belong to the old one.
-                    ReplacementHandover.consider(
-                        context = context,
-                        database = database,
-                        selectedSerial = selectedSerial,
-                        replacementSerial = matchedSerial
-                    )
                     return@forEach
                 }
 
+                if (!prefs.getString("selected_sensor_serial", null).equals(matchedSerial, true)) return@forEach
                 ContinuousMonitoringStatus
                     .markBackgroundPacket(
                         context =
@@ -245,6 +246,7 @@ class AidexBackgroundScanReceiver :
                             calibratedMgDl
                     )
             }
+            SensorHandover.evaluate(context, database)
         } finally {
             database.close()
         }
@@ -315,9 +317,10 @@ class AidexBackgroundScanReceiver :
                     )
             }
             .filter { it.crcValid }
-            .maxByOrNull {
-                it.sensorMinute
-            }
+            .filter { it.crcValid }
+            .maxByOrNull { it.sensorMinute }
+            ?.copy(receivedAtMs = System.currentTimeMillis() -
+                ((android.os.SystemClock.elapsedRealtimeNanos() - result.timestampNanos) / 1_000_000L).coerceAtLeast(0L))
     }
 
     @Suppress("DEPRECATION")

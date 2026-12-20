@@ -84,7 +84,12 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
         Text("Current primary: ${selected ?: "None"}")
         Text("Old sensor: ${oldSerial ?: "None"}")
         Text("New sensor: ${newSerial ?: "Not configured"}")
-        if (newSerial == selected && newSerial != null) Text("Handover completed: new sensor is primary.")
+        if (newSerial == selected && newSerial != null) {
+            Text("Handover completed: new sensor is primary.")
+            vm.handoverCompletedAt()?.let {
+                Text("Automatic handover: ${DateFormat.getDateTimeInstance().format(Date(it))}")
+            }
+        }
         Button(onClick = onStartReplacement, enabled = selected != null && replacement == null) {
             Text("Add / activate replacement sensor")
         }
@@ -108,6 +113,7 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
                 Text("Automatic handover", modifier = Modifier.weight(1f))
                 Switch(checked = autoHandover, onCheckedChange = vm::setAutoHandoverEnabled)
             }
+            Text("Handover status: ${vm.handoverStatus()}", style = MaterialTheme.typography.bodyMedium)
             Text("When enabled, GlucoTrail may switch after the old sensor has no valid reading for 15 minutes and the new sensor has multiple recent verified readings. Loss of Bluetooth is not proof of expiry.", style = MaterialTheme.typography.bodySmall)
         }
         status?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
