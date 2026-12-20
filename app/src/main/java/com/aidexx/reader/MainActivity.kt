@@ -27,6 +27,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import com.aidexx.reader.protocol.*
 import com.aidexx.reader.alarm.AlarmSettings
 import com.aidexx.reader.alarm.AlarmVoice
@@ -102,8 +104,36 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val themeMode by vm.themeMode.collectAsState()
-            GlucoTrailTheme(themeMode, window) {
-                AidexApp(vm)
+            val systemDark = isSystemInDarkTheme()
+
+            val useDark = themeMode.isDark(systemDark)
+            val colors = trailColors(themeMode, systemDark)
+
+            SideEffect {
+                WindowCompat
+                    .getInsetsController(
+                        window,
+                        window.decorView
+                    )
+                    .apply {
+                        isAppearanceLightStatusBars =
+                            !useDark
+                        isAppearanceLightNavigationBars =
+                            !useDark
+                    }
+            }
+
+            val typography = Typography().let { base ->
+                if(themeMode == AppThemeMode.CLINICAL_CLEAR) base.copy(
+                    bodySmall=base.bodyMedium, labelSmall=base.labelMedium,
+                    bodyMedium=base.bodyLarge, titleMedium=base.titleLarge
+                ) else base
+            }
+            CompositionLocalProvider(LocalTrailTheme provides themeMode) {
+                MaterialTheme(colorScheme = colors, typography = typography,
+                    shapes = Shapes(medium=RoundedCornerShape(18.dp),large=RoundedCornerShape(22.dp))) {
+                    AidexApp(vm)
+                }
             }
         }
     }

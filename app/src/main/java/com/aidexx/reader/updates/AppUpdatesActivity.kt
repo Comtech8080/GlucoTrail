@@ -19,17 +19,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aidexx.reader.BuildConfig
-import com.aidexx.reader.GlucoTrailTheme
-import com.aidexx.reader.rememberSavedTrailTheme
-import com.aidexx.reader.trailBackdrop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -117,8 +112,7 @@ class AppUpdatesActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            val mode = rememberSavedTrailTheme(this)
-            GlucoTrailTheme(mode, window) {
+            MaterialTheme {
                 Surface(Modifier.fillMaxSize()) { UpdateScreen(vm, this) }
             }
         }
@@ -140,105 +134,83 @@ private fun UpdateScreen(vm: UpdatesViewModel, activity: AppUpdatesActivity) {
             else "Install permission was not granted. Your current app is unchanged.")
     }
     LaunchedEffect(Unit) { if (state.release == null && !state.busy) vm.check(channel) }
-    Column(Modifier.fillMaxSize().then(trailBackdrop()).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            TextButton(onClick = { activity.finish() }) { Text("‹ Settings") }
-            Text("GlucoTrail", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        TextButton(onClick = { activity.finish() }) { Text("‹ Settings") }
+        Text("App Updates", style = MaterialTheme.typography.headlineMedium)
+        Text("GlucoTrail")
+        Text("Current version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) — ${BuildConfig.UPDATE_CHANNEL} build")
+        Text("Latest version: ${state.release?.let { "${it.version} (${it.code})" } ?: "Not available"}")
+        Toggle("Automatically check for updates", automatic, !state.busy) {
+            automatic = it
+            prefs.edit().putBoolean("automatic", it).apply()
+            UpdateScheduler.schedule(activity)
         }
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text("App Updates", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Card(
-                Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Current version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) — ${BuildConfig.UPDATE_CHANNEL} build")
-                    Text("Latest version: ${state.release?.let { "${it.version} (${it.code})" } ?: "Not available"}")
-                }
-            }
-            Toggle("Automatically check for updates", automatic, !state.busy) {
-                automatic = it
-                prefs.edit().putBoolean("automatic", it).apply()
-                UpdateScheduler.schedule(activity)
-            }
-            Toggle("Notify me when an update is available", notifications, !state.busy) {
-                notifications = it
-                prefs.edit().putBoolean("notifications", it).apply()
-                if (it && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            TextButton(onClick = {
-                activity.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName))
-            }) { Text("Android notification settings") }
-            Text("Release channel", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = channel == ReleaseChannel.PRODUCTION,
-                    onClick = {
-                        channel = ReleaseChannel.PRODUCTION
-                        UpdateScheduler.setChannel(activity, channel)
-                        vm.check(channel)
-                    },
-                    label = { Text("Production") },
-                    enabled = !state.busy
-                )
-                FilterChip(
-                    selected = channel == ReleaseChannel.DEV,
-                    onClick = {
-                        channel = ReleaseChannel.DEV
-                        UpdateScheduler.setChannel(activity, channel)
-                        vm.check(channel)
-                    },
-                    label = { Text("Dev") },
-                    enabled = !state.busy
-                )
-            }
-            Text("Production shows stable releases; Dev shows preview/prerelease builds.")
-            Text("Automatic checks run about once a day when Android permits. Downloads only start when you choose.")
-            val checked = prefs.getLong("checked", 0)
-            Text("Last successful check: " + if (checked == 0L) "Never" else DateFormat.getDateTimeInstance().format(Date(checked)))
-            prefs.getString("error", null)?.let { Text("Last background check: $it") }
-            Button(onClick = { vm.check(channel) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Check for updates") }
-            Text(state.message)
-            state.progress?.let {
-                LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth())
-                Text("${(it * 100).toInt()}% downloaded")
-                TextButton(onClick = vm::cancel) { Text("Cancel download") }
-            }
-            state.release?.let { release ->
-                Text("Release notes", style = MaterialTheme.typography.titleLarge)
-                Text(release.notes.ifBlank { "No release notes provided." })
-                TextButton(onClick = { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.page))) }) { Text("View GitHub release") }
-                if (release.code > BuildConfig.VERSION_CODE) {
-                    Button(onClick = vm::download, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text(if (state.ready == null) "Download update" else "Download again") }
-                }
-            }
-            if (state.ready != null) {
-                Button(enabled = !state.busy, modifier = Modifier.fillMaxWidth(), onClick = {
-                    if (!activity.packageManager.canRequestPackageInstalls()) {
-                        installPermission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
-                    } else vm.install(activity)
-                }) { Text("Install update") }
-            }
-            Text(
-                "Android asks you to confirm installation. Updating with the same signing key keeps your app data. Never uninstall to resolve a signing mismatch.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        Toggle("Notify me when an update is available", notifications, !state.busy) {
+            notifications = it
+            prefs.edit().putBoolean("notifications", it).apply()
+            if (it && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        TextButton(onClick = {
+            activity.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName))
+        }) { Text("Android notification settings") }
+        Text("Release channel", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = channel == ReleaseChannel.PRODUCTION,
+                onClick = {
+                    channel = ReleaseChannel.PRODUCTION
+                    UpdateScheduler.setChannel(activity, channel)
+                    vm.check(channel)
+                },
+                label = { Text("Production") },
+                enabled = !state.busy
             )
-            Spacer(Modifier.height(12.dp))
+            FilterChip(
+                selected = channel == ReleaseChannel.DEV,
+                onClick = {
+                    channel = ReleaseChannel.DEV
+                    UpdateScheduler.setChannel(activity, channel)
+                    vm.check(channel)
+                },
+                label = { Text("Dev") },
+                enabled = !state.busy
+            )
         }
+        Text("Production shows stable releases; Dev shows preview/prerelease builds.")
+        Text("Automatic checks run about once a day when Android permits. Downloads only start when you choose.")
+        val checked = prefs.getLong("checked", 0)
+        Text("Last successful check: " + if (checked == 0L) "Never" else DateFormat.getDateTimeInstance().format(Date(checked)))
+        prefs.getString("error", null)?.let { Text("Last background check: $it") }
+        Button(onClick = { vm.check(channel) }, enabled = !state.busy) { Text("Check for updates") }
+        Text(state.message)
+        state.progress?.let {
+            LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth())
+            Text("${(it * 100).toInt()}% downloaded")
+            TextButton(onClick = vm::cancel) { Text("Cancel download") }
+        }
+        state.release?.let { release ->
+            Text("Release notes", style = MaterialTheme.typography.titleLarge)
+            Text(release.notes.ifBlank { "No release notes provided." })
+            TextButton(onClick = { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.page))) }) { Text("View GitHub release") }
+            if (release.code > BuildConfig.VERSION_CODE) {
+                Button(onClick = vm::download, enabled = !state.busy) { Text(if (state.ready == null) "Download update" else "Download again") }
+            }
+        }
+        if (state.ready != null) {
+            Button(enabled = !state.busy, onClick = {
+                if (!activity.packageManager.canRequestPackageInstalls()) {
+                    installPermission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
+                } else vm.install(activity)
+            }) { Text("Install update") }
+        }
+        Text("Android asks you to confirm installation. Updating with the same signing key keeps your app data. Never uninstall to resolve a signing mismatch.")
     }
 }
 
 @Composable
 private fun Toggle(label: String, checked: Boolean, enabled: Boolean, changed: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(label, Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = changed, enabled = enabled)
     }
