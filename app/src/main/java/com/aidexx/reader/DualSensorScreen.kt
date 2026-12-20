@@ -108,6 +108,8 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
                 Text("Automatic handover", modifier = Modifier.weight(1f))
                 Switch(checked = autoHandover, onCheckedChange = vm::setAutoHandoverEnabled)
             }
+            Text("Handover status: " + com.aidexx.reader.data.SensorHandover.diagnostic(androidx.compose.ui.platform.LocalContext.current),
+                style = MaterialTheme.typography.bodyMedium)
             Text("When enabled, GlucoTrail may switch after the old sensor has no valid reading for 15 minutes and the new sensor has multiple recent verified readings. Loss of Bluetooth is not proof of expiry.", style = MaterialTheme.typography.bodySmall)
         }
         status?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
@@ -276,3 +278,4 @@ private fun SensorOverlapGraph(
         }
     }
 }
+

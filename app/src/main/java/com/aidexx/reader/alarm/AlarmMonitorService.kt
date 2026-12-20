@@ -17,6 +17,7 @@ import com.aidexx.reader.ble.LiveGattStage
 import com.aidexx.reader.ble.HistoryBackfillStage
 import com.aidexx.reader.data.AidexHistoryDatabase
 import com.aidexx.reader.data.CalibrationTimeline
+import com.aidexx.reader.data.SensorHandover
 import com.aidexx.reader.data.HistoryAutoRecoveryStatus
 import com.aidexx.reader.protocol.AidexReading
 import com.aidexx.reader.protocol.AidexSensor
@@ -533,6 +534,12 @@ class AlarmMonitorService : Service() {
         sensorJob?.cancel()
         disconnectedJob?.cancel()
         watchdogJob?.cancel()
+        historyRetryJob?.cancel()
+        historyBackfill.cancel()
+        liveGatt.stop()
+        scannerPausedForHistory = false
+        lastGapCheckAtMs = 0L
+        AidexBackgroundScanManager.stop(applicationContext)
         scanner.stop()
 
         lastRingReading =
@@ -637,7 +644,9 @@ class AlarmMonitorService : Service() {
                             )
                         }
                         ?.takeIf {
-                            it.reading != null
+                            it.reading != null && it.address.equals(
+                                getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                                    .getString("replacement_sensor_address", null), true)
                         }
                         ?.let {
                                 replacement ->
@@ -654,6 +663,8 @@ class AlarmMonitorService : Service() {
                     )
                 } ?: return@collect
 
+                if (!getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                        .getString("selected_sensor_serial", null).equals(sensor.serial, true)) return@collect
                 val previousAddress =
                     selectedBleAddress
 
@@ -688,9 +699,9 @@ class AlarmMonitorService : Service() {
                         )
                 }
 
-                val reading =
-                    sensor.reading
-                        ?: return@collect
+                val rawReading = sensor.reading ?: return@collect
+                val reading = historyDb.loadLatestVerifiedReading(sensor.serial)
+                    ?.takeIf { it.sensorMinute == rawReading.sensorMinute } ?: rawReading
 
                 /*
                  * Relay the reading to GlucoRing from the foreground service so
@@ -729,8 +740,8 @@ class AlarmMonitorService : Service() {
                     return@collect
                 }
 
-                lastReadingAtMs =
-                    System.currentTimeMillis()
+                lastReadingAtMs = maxOf(lastReadingAtMs,
+                    historyDb.loadLatestVerifiedReading(sensor.serial)?.receivedAtMs ?: 0L)
 
                 postWarmupRecoveryActive =
                     false
@@ -794,6 +805,18 @@ class AlarmMonitorService : Service() {
                      */
                     val now =
                         System.currentTimeMillis()
+
+                    SensorHandover.evaluate(applicationContext, historyDb)
+                    val configuredPrimary = getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                        .getString("selected_sensor_serial", null)
+                    if (!configuredPrimary.equals(selectedSerial, true)) {
+                        // A wake-scan receiver may have promoted while Android disallowed a
+                        // background service start. Reconcile this already-running service.
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            onStartCommand(null, 0, 0)
+                        }
+                        return@launch
+                    }
 
                     val liveState =
                         liveGatt
@@ -980,12 +1003,10 @@ class AlarmMonitorService : Service() {
                          * active callback scanner. The PendingIntent safety scan
                          * stays registered as a secondary OS-delivered path.
                          */
-                        if (
-                            scanner
-                                .status
-                                .value
-                                .running
-                        ) {
+                        if (getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                                .getString("replacement_sensor_serial", null) != null) {
+                            if (!scanner.status.value.running) scanner.start()
+                        } else if (scanner.status.value.running) {
                             scanner.stop()
                         }
 
@@ -1019,6 +1040,10 @@ class AlarmMonitorService : Service() {
         recentRecovery: Boolean =
             false
     ) {
+        val recoverySerial = reading.serial.uppercase()
+        if (!recoverySerial.equals(selectedSerial, true) ||
+            !getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                .getString("selected_sensor_serial", null).equals(recoverySerial, true)) return
         if (
             !reading.valid ||
             reading.isWarmup ||
@@ -1047,7 +1072,7 @@ class AlarmMonitorService : Service() {
             historyDb
                 .findRecoverableGaps(
                     serial =
-                        selectedSerial,
+                        recoverySerial,
                     currentSensorMinute =
                         reading.sensorMinute,
                     windowMinutes =
@@ -1100,7 +1125,7 @@ class AlarmMonitorService : Service() {
         val lastAttempt =
             prefs.getLong(
                 autoAttemptKey(
-                    selectedSerial
+                    recoverySerial
                 ),
                 0L
             )
@@ -1126,7 +1151,7 @@ class AlarmMonitorService : Service() {
         val unresolvedSignature =
             prefs.getString(
                 autoUnresolvedSignatureKey(
-                    selectedSerial
+                    recoverySerial
                 ),
                 null
             )
@@ -1134,7 +1159,7 @@ class AlarmMonitorService : Service() {
         val unresolvedAt =
             prefs.getLong(
                 autoUnresolvedAtKey(
-                    selectedSerial
+                    recoverySerial
                 ),
                 0L
             )
@@ -1197,7 +1222,7 @@ class AlarmMonitorService : Service() {
         prefs.edit()
             .putLong(
                 autoAttemptKey(
-                    selectedSerial
+                    recoverySerial
                 ),
                 now
             )
@@ -1226,12 +1251,14 @@ class AlarmMonitorService : Service() {
             HISTORY_SCANNER_SETTLE_MS
         )
 
+        if (!getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                .getString("selected_sensor_serial", null).equals(recoverySerial, true)) return
         val started =
             historyBackfill.start(
                 device =
                     device,
                 serial =
-                    selectedSerial,
+                    recoverySerial,
                 anchor =
                     reading,
                 hours =
@@ -1247,11 +1274,13 @@ class AlarmMonitorService : Service() {
                                 recovered
                             )
 
+                    if (!getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                            .getString("selected_sensor_serial", null).equals(recoverySerial, true)) return@launch
                     val after =
                         historyDb
                             .findRecoverableGaps(
                                 serial =
-                                    selectedSerial,
+                                    recoverySerial,
                                 currentSensorMinute =
                                     reading.sensorMinute,
                                 windowMinutes =
@@ -1268,13 +1297,13 @@ class AlarmMonitorService : Service() {
                         prefs.edit()
                             .putString(
                                 autoUnresolvedSignatureKey(
-                                    selectedSerial
+                                    recoverySerial
                                 ),
                                 after.signature
                             )
                             .putLong(
                                 autoUnresolvedAtKey(
-                                    selectedSerial
+                                    recoverySerial
                                 ),
                                 System.currentTimeMillis()
                             )
@@ -1283,12 +1312,12 @@ class AlarmMonitorService : Service() {
                         prefs.edit()
                             .remove(
                                 autoUnresolvedSignatureKey(
-                                    selectedSerial
+                                    recoverySerial
                                 )
                             )
                             .remove(
                                 autoUnresolvedAtKey(
-                                    selectedSerial
+                                    recoverySerial
                                 )
                             )
                             .apply()
@@ -1464,10 +1493,10 @@ class AlarmMonitorService : Service() {
 
         liveGatt.stop()
 
-        AidexBackgroundScanManager
-            .stop(
-                applicationContext
-            )
+        if (getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                .getString("replacement_sensor_serial", null) == null) {
+            AidexBackgroundScanManager.stop(applicationContext)
+        }
     }
 
     private suspend fun resumeScannerAfterHistory() {
@@ -1496,9 +1525,9 @@ class AlarmMonitorService : Service() {
         val address =
             selectedBleAddress
 
-        scanner.start(
-            address
-        )
+        val replacement = getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+            .getString("replacement_sensor_serial", null)
+        scanner.start(if (replacement != null) null else address)
 
         ensureBackgroundWakeScan()
 
@@ -1555,11 +1584,14 @@ class AlarmMonitorService : Service() {
     }
 
     private suspend fun handleLiveGattReading(
-        reading: AidexReading
+        incomingReading: AidexReading
     ) {
-        val address =
-            selectedBleAddress
-                ?: return
+        var reading = incomingReading
+        val serial = selectedSerial
+        if (!reading.serial.equals(serial, true) ||
+            !getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                .getString("selected_sensor_serial", null).equals(serial, true)) return
+        val address = selectedBleAddress ?: return
 
         val sensor =
             AidexSensor(
@@ -1576,7 +1608,7 @@ class AlarmMonitorService : Service() {
                         ?.name
                         ?: "AiDEX X-$selectedSerial",
                 serial =
-                    selectedSerial,
+                    serial,
                 address =
                     address,
                 rssi =
@@ -1585,9 +1617,11 @@ class AlarmMonitorService : Service() {
                     reading
             )
 
-        historyDb.saveSensor(
-            sensor
-        )
+        historyDb.saveSensor(sensor)
+        reading = historyDb.loadLatestVerifiedReading(serial)
+            ?.takeIf { it.sensorMinute == incomingReading.sensorMinute } ?: incomingReading
+        if (!getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                .getString("selected_sensor_serial", null).equals(serial, true)) return
 
         lastPacketSeenAtMs =
             System.currentTimeMillis()
@@ -1621,8 +1655,8 @@ class AlarmMonitorService : Service() {
             return
         }
 
-        lastReadingAtMs =
-            System.currentTimeMillis()
+        lastReadingAtMs = maxOf(lastReadingAtMs,
+            historyDb.loadLatestVerifiedReading(serial)?.receivedAtMs ?: 0L)
 
         postWarmupRecoveryActive =
             false
@@ -1942,6 +1976,8 @@ class AlarmMonitorService : Service() {
         force: Boolean = false
     ) {
         synchronized(ringPublishLock) {
+            if (!getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+                    .getString("selected_sensor_serial", null).equals(reading.serial, true)) return
             val last =
                 lastRingReading
 

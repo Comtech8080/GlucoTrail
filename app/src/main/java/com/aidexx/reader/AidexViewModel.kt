@@ -100,10 +100,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
                         loadCalibrations(serial)
                         resolveSelectedSensorActivationStart(serial)
                         loadCombinedRecentHistory()
+                        refreshSavedSensors()
+                        refreshOverlapComparison()
                     }
                 }
             }
         }
+        if (key == "overlap_old_serial") _overlapOldSerial.value = prefs.getString(key, null)
+        if (key == "overlap_new_serial") _overlapNewSerial.value = prefs.getString(key, null)
         if (key == "replacement_sensor_serial") {
             _replacementSerial.value = prefs.getString("replacement_sensor_serial", null)
         }
@@ -161,6 +165,8 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
         val address = sensor.address.trim().uppercase()
         require(serial.isNotBlank() && address.isNotBlank())
         require(!serial.equals(_selectedSerial.value, ignoreCase = true))
+        prefs.edit().remove("handover_primary_cutover_ms").apply()
+        com.aidexx.reader.data.SensorHandover.resetReplacement(getApplication<Application>(), serial)
         prefs.edit()
             .putString("replacement_sensor_serial", serial)
             .putString("replacement_sensor_address", address)
@@ -350,17 +356,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
                         reading.valid &&
                         !reading.isWarmup
                     ) {
-                        appendRecentReading(reading)
-                        appendAdvertisementBackfillToMemory(
-                            reading
-                        )
+                        loadRecentHistory(reading.serial)
 
                     }
 
                     val key = sensor.serial.uppercase()
                     _savedSensors.value =
                         _savedSensors.value.toMutableMap().apply {
-                            put(key, sensor)
+                            put(key, historyDb.loadSavedSensors().firstOrNull { it.serial.equals(key, true) } ?: sensor)
                         }
                 }
             }
@@ -395,6 +398,7 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
                         _selectedSerial.value
                             ?.uppercase()
 
+                    if (selected != event.serial) refreshSavedSensors()
                     if (
                         selected ==
                         event.serial
@@ -1403,10 +1407,21 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun loadCombinedRecentHistory() {
         _combinedRecentHistory.value =
-            historyDb
-                .loadRecentCalibratedReadingsAllSensors(
-                    RECENT_MEMORY_DAYS
-                )
+            historyDb.loadRecentCalibratedReadingsAllSensors(RECENT_MEMORY_DAYS).filter { reading ->
+                val replacement = prefs.getString("replacement_sensor_serial", null)
+                val old = prefs.getString("overlap_old_serial", null)
+                val next = prefs.getString("overlap_new_serial", null)
+                val primary = prefs.getString("selected_sensor_serial", null)
+                val cutover = prefs.getLong("handover_primary_cutover_ms", 0L)
+                when {
+                    reading.serial.equals(replacement, true) -> false
+                    cutover > 0 && next.equals(primary, true) && reading.serial.equals(next, true) ->
+                        reading.receivedAtMs >= cutover
+                    cutover > 0 && next.equals(primary, true) && reading.serial.equals(old, true) ->
+                        reading.receivedAtMs < cutover
+                    else -> true
+                }
+            }
     }
 
     private fun loadRecentHistory(serial: String) {
@@ -1448,3 +1463,4 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
             24L * 60L * 60L * 1000L
     }
 }
+

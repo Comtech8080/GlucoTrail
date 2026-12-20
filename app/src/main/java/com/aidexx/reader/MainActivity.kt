@@ -237,52 +237,9 @@ private fun AidexApp(vm: AidexViewModel) {
                     serial.uppercase()
                 ]
 
-            when {
-                live ==
-                    null ->
-                    saved
-
-                saved ==
-                    null ->
-                    live
-
-                (
-                    saved.reading
-                        ?.sensorMinute
-                        ?: -1
-                ) >
-                    (
-                        live.reading
-                            ?.sensorMinute
-                            ?: -1
-                    ) ->
-                    saved
-
-                (
-                    saved.reading
-                        ?.sensorMinute
-                        ?: -1
-                ) ==
-                    (
-                        live.reading
-                            ?.sensorMinute
-                            ?: -1
-                    ) &&
-                    (
-                        saved.reading
-                            ?.receivedAtMs
-                            ?: 0L
-                    ) >
-                    (
-                        live.reading
-                            ?.receivedAtMs
-                            ?: 0L
-                    ) ->
-                    saved
-
-                else ->
-                    live
-            }
+            // Persisted readings have stable measurement timestamps.
+            // Never let a duplicate live advertisement make the dashboard look fresh.
+            saved ?: live?.takeIf { it.reading?.crcValid == true }
         }
 
     val selectedSensor =
@@ -7210,6 +7167,7 @@ private fun GlucoseHero(
      */
     val heroColor =
         when {
+            !reading.isWarmup && minutesAgo >= 5 -> Color(0xFFB0A4A0)
             displayedMmol <= 3.0 ->
                 Color(0xFFB71C1C)
 
@@ -7234,6 +7192,8 @@ private fun GlucoseHero(
     val heroContentColor = if(modern) MaterialTheme.colorScheme.onSurface else statusContentColor
     val statusLabel = when {
         reading.isWarmup -> "Warming up"
+        minutesAgo >= 5 -> "Stale reading"
+        !reading.valid || !reading.crcValid -> "Unverified reading"
         displayedMmol <= 3.0 -> "Very low"
         reading.glucoseMmol <= glucoseLimits.lowMmol -> "Low"
         reading.glucoseMmol <= glucoseLimits.highMmol -> "In range"

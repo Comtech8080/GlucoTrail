@@ -703,16 +703,13 @@ class AidexHistoryDatabase(private val context: Context) : SQLiteOpenHelper(
         val serial =
             sensor.serial.uppercase()
 
-        val previousSensorMinute =
-            loadLatestReading(
-                serial
-            )
-                ?.sensorMinute
+        var previousSensorMinute: Int? = null
+        var observedReading: AidexReading? = null
 
-        writableDatabase
-            .beginTransaction()
+        writableDatabase.beginTransaction()
 
         try {
+            previousSensorMinute = loadLatestVerifiedReading(serial)?.sensorMinute
             val existingFirstSeen =
                 queryFirstSeen(
                     serial
@@ -759,7 +756,7 @@ class AidexHistoryDatabase(private val context: Context) : SQLiteOpenHelper(
 
             sensor.reading
                 ?.takeIf {
-                    it.crcValid
+                    it.crcValid && it.serial.equals(serial, true)
                 }
                 ?.let {
                         reading ->
@@ -769,16 +766,18 @@ class AidexHistoryDatabase(private val context: Context) : SQLiteOpenHelper(
                      * discovery metadata, but its minute/glucose fields are
                      * deliberately never persisted as clinical data.
                      */
-                    insertReading(
-                        reading =
-                            reading.copy(
-                                serial =
-                                    serial
-                            ),
-                        conflictAlgorithm =
-                            SQLiteDatabase
-                                .CONFLICT_REPLACE
-                    )
+                    // Repeated advertisements may carry an unchanged sensor minute.
+                    // Keep the first measurement timestamp; never make it fresh again.
+                    val existing = readableDatabase.query(
+                        "readings", READING_COLUMNS, "serial = ? AND sensor_minute = ?",
+                        arrayOf(serial, reading.sensorMinute.toString()), null, null, null
+                    ).use { if (it.moveToFirst()) cursorToReading(it) else null }
+                    val stable = reading.copy(serial = serial,
+                        receivedAtMs = existing?.receivedAtMs ?: reading.receivedAtMs)
+                    if (existing == null || !existing.valid || stable.valid) {
+                        insertReading(stable, SQLiteDatabase.CONFLICT_REPLACE)
+                    }
+                    if (existing == null || !existing.valid && stable.valid) observedReading = stable
 
                     /*
                      * AiDEX advertisements contain the two preceding glucose
@@ -787,10 +786,7 @@ class AidexHistoryDatabase(private val context: Context) : SQLiteOpenHelper(
                      * for a GATT history connection.
                      */
                     insertAdvertisementBackfill(
-                        reading.copy(
-                            serial =
-                                serial
-                        )
+                        stable
                     )
                 }
 
@@ -801,8 +797,11 @@ class AidexHistoryDatabase(private val context: Context) : SQLiteOpenHelper(
                 .endTransaction()
         }
 
+        observedReading?.let {
+            SensorHandover.observe(context, it, sensor.address, previousSensorMinute)
+        }
         val liveReading =
-            sensor.reading
+            observedReading
 
         if (
             liveReading != null &&
@@ -2727,6 +2726,13 @@ class AidexHistoryDatabase(private val context: Context) : SQLiteOpenHelper(
         }
     }
 
+
+    fun loadLatestVerifiedReading(serial: String): AidexReading? =
+        readableDatabase.query(
+            "readings", READING_COLUMNS,
+            "serial = ? AND crc_valid = 1 AND valid = 1 AND sensor_minute >= 60 AND glucose_mgdl BETWEEN 18 AND 800",
+            arrayOf(serial.uppercase()), null, null, "sensor_minute DESC", "1"
+        ).use { if (it.moveToFirst()) cursorToReading(it) else null }
 
     fun countReadings(serial: String): Long {
         readableDatabase.rawQuery(

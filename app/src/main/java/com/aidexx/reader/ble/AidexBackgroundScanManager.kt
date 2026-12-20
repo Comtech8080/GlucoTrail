@@ -132,6 +132,13 @@ object AidexBackgroundScanManager {
             ?.takeIf { BluetoothAdapter.checkBluetoothAddress(it) }
             ?.takeUnless { it == address }
 
+        val previousSerial = preferences.getString("background_scan_serial", null)
+        val previousAddress = preferences.getString("background_scan_address", null)
+        val previousReplacement = preferences.getString("background_scan_replacement_address", null)
+        val sameConfig = previousSerial.equals(serial, true) && previousAddress == address &&
+            previousReplacement == replacementAddress
+        // Android will otherwise reject the same PendingIntent with changed filters.
+        if (!sameConfig && previousSerial != null) stop(appContext)
         val filters = buildList {
             add(filter)
             replacementAddress?.let {
@@ -188,9 +195,8 @@ object AidexBackgroundScanManager {
                     return false
                 }
 
-        val success =
-            result ==
-                0
+        val success = result == 0 ||
+            (sameConfig && result == android.bluetooth.le.ScanCallback.SCAN_FAILED_ALREADY_STARTED)
 
         ContinuousMonitoringStatus
             .markBackgroundScan(
@@ -225,6 +231,7 @@ object AidexBackgroundScanManager {
                     "background_scan_address",
                     address
                 )
+                .putString("background_scan_replacement_address", replacementAddress)
                 .apply()
         }
 
@@ -270,6 +277,7 @@ object AidexBackgroundScanManager {
             .remove(
                 "background_scan_address"
             )
+            .remove("background_scan_replacement_address")
             .apply()
 
         ContinuousMonitoringStatus
@@ -343,3 +351,4 @@ object AidexBackgroundScanManager {
                     .PERMISSION_GRANTED
         }
 }
+

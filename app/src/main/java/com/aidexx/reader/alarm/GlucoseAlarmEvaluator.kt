@@ -49,6 +49,9 @@ object GlucoseAlarmEvaluator {
         reading: AidexReading,
         calibratedMgDl: Double
     ) {
+        val sourcePrefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!sourcePrefs.getString("selected_sensor_serial", null).equals(reading.serial, true) ||
+            reading.receivedAtMs !in (System.currentTimeMillis() - 5 * 60_000L)..System.currentTimeMillis()) return
         if (
             !reading.valid ||
             reading.isWarmup ||
@@ -323,3 +326,4 @@ object GlucoseAlarmEvaluator {
             .apply()
     }
 }
+
