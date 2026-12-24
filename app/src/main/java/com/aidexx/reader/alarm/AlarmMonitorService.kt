@@ -537,6 +537,7 @@ class AlarmMonitorService : Service() {
 
         lastRingReading =
             null
+        glucoRing.stop()
 
         postWarmupRecoveryActive =
             false
@@ -1953,7 +1954,7 @@ class AlarmMonitorService : Service() {
             if (
                 !force &&
                 last != null &&
-                reading.sensorMinute <=
+                reading.serial == last.serial && reading.sensorMinute <=
                     last.sensorMinute
             ) {
                 return
@@ -2043,7 +2044,13 @@ class AlarmMonitorService : Service() {
             lowMgDl =
                 lowMgDl,
             highMgDl =
-                highMgDl
+                highMgDl,
+            receivedAtMs = reading.receivedAtMs,
+            insulinPacket = com.aidexx.reader.ringInsulinPacket(
+                if (com.aidexx.reader.RingProfiles.insulin(applicationContext))
+                    runCatching { historyDb.loadAllNotes() }.getOrNull() else null,
+                System.currentTimeMillis(), com.aidexx.reader.RingProfiles.insulin(applicationContext)
+            )
         )
 
             lastRingReading =
