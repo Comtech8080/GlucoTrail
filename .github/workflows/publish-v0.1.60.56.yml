@@ -1,0 +1,103 @@
+name: Publish GlucoTrail 0.1.60.56
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-v0.1.60.56.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-v0.1.60.56
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: v0.1.60.56
+    steps:
+      - name: Validate tag input
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || { echo 'Invalid version tag'; exit 1; }
+      - uses: actions/checkout@v4
+      - name: Confirm intended version
+        shell: bash
+        run: |
+          grep -F 'versionName = "0.1.60.56"' app/build.gradle.kts
+          grep -F 'versionCode = 135' app/build.gradle.kts
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Require existing app signing credentials
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.GLUCOTRAIL_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.GLUCOTRAIL_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.GLUCOTRAIL_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.GLUCOTRAIL_KEY_PASSWORD }}
+        run: |
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Signing credentials missing. Follow docs/RELEASING.md; use the existing installed app's signing key. No replacement key is generated."
+              exit 1
+            fi
+          done
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/glucotrail.jks"
+          chmod 600 "$RUNNER_TEMP/glucotrail.jks"
+      - name: Test and build signed APK
+        env:
+          GLUCOTRAIL_KEYSTORE: ${{ runner.temp }}/glucotrail.jks
+          GLUCOTRAIL_STORE_PASSWORD: ${{ secrets.GLUCOTRAIL_STORE_PASSWORD }}
+          GLUCOTRAIL_KEY_ALIAS: ${{ secrets.GLUCOTRAIL_KEY_ALIAS }}
+          GLUCOTRAIL_KEY_PASSWORD: ${{ secrets.GLUCOTRAIL_KEY_PASSWORD }}
+        run: |
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            sh ./gradlew testDevDebugUnitTest lintDevRelease assembleDevRelease
+          else
+            sh ./gradlew testProductionDebugUnitTest lintProductionRelease assembleProductionRelease
+          fi
+      - name: Verify and package release assets
+        shell: bash
+        run: |
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            FLAVOR=dev
+            APP_ID=com.aidexx.reader.dev
+          else
+            FLAVOR=production
+            APP_ID=com.aidexx.reader
+          fi
+          APK=$(find "app/build/outputs/apk/$FLAVOR/release" -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk' -print -quit)
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          python3 tools/package_release.py "$RELEASE_TAG" --output "app/build/outputs/apk/$FLAVOR/release" --application-id "$APP_ID"
+      - name: Publish complete updater assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s dist/GlucoTrail-v0.1.60.56.apk
+          test -s dist/GlucoTrail-v0.1.60.56.apk.sha256
+          test -s dist/update.json
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::Release already exists; refusing overwrite."
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          Combines the v0.1.60.54 sensor-preview features with stable main. Restores the responsive navigation header, uses the settings header for GlucoRing, exposes all six layout previews before pairing, and adds discovery for updated firmware. Includes six GlucoRing layouts, per-device configuration, brightness, scheduled night mode and optional layout rotation.
+          Insulin broadcast is opt-in and unencrypted. Remaining insulin is a rough linear estimate of logged fast-acting doses, not a clinically validated measurement or dosing tool.
+          Stale warnings remain visible. Physical Bluetooth, display layout and PWM validation remain outstanding; use manufacturer-approved glucose monitoring and confirm unexpected readings.
+          NOTES
+          gh release create "$RELEASE_TAG" dist/GlucoTrail-v0.1.60.56.apk dist/GlucoTrail-v0.1.60.56.apk.sha256 dist/update.json --target "$GITHUB_SHA" --title "GlucoTrail $RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/glucotrail.jks"

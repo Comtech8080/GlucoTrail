@@ -29,6 +29,8 @@
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"
         android:label="@string/app_name"
+        android:icon="@mipmap/glucotrail_launcher"
+        android:roundIcon="@mipmap/glucotrail_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.AidexXReader">
         <activity android:name=".updates.AppUpdatesActivity" android:exported="false" />

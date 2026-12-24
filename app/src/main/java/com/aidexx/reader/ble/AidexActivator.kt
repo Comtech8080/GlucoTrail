@@ -391,7 +391,13 @@ class AidexActivator(private val context: Context) {
             }
 
             0x121 -> {
-                val year = if (clear.size >= 4) (clear[2].toInt() and 0xFF) or ((clear[3].toInt() and 0xFF) shl 8) else 0
+                if (clear.size < 4) return fail("Sensor start-time response is incomplete")
+                val year = (clear[2].toInt() and 0xFF) or ((clear[3].toInt() and 0xFF) shl 8)
+                if (!secondPass && year != 0) {
+                    plannedDisconnect = true
+                    closeGatt()
+                    return fail("Sensor already has a start time. Use Existing Sensor instead.")
+                }
                 if (!secondPass && year == 0) {
                     log("Sensor reports no start time. First activation pass complete")
                     reconnectingForTimeInit = true

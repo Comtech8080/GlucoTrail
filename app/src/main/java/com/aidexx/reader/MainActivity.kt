@@ -1,11 +1,6 @@
 package com.aidexx.reader
 
 import android.Manifest
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothManager
-import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanResult
-import android.bluetooth.le.ScanSettings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -27,7 +22,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -48,6 +42,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
@@ -60,17 +55,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
 import com.aidexx.reader.protocol.*
 import com.aidexx.reader.alarm.AlarmSettings
 import com.aidexx.reader.alarm.AlarmVoice
 import com.aidexx.reader.alarm.AlarmNotifications
 import com.aidexx.reader.alarm.AlarmSoundPlayer
 import com.aidexx.reader.alarm.ContinuousMonitoringStatus
+import com.aidexx.reader.data.PrimarySensorTimeline
 import com.aidexx.reader.data.CalibrationEvent
 import com.aidexx.reader.data.CalibrationTimeline
 import com.aidexx.reader.data.GlucoseNote
-import com.aidexx.reader.ble.RawAdvertisementParser
 import com.aidexx.reader.backup.AidexBackupManager
 import com.aidexx.reader.backup.AidexBackupScheduler
 import com.aidexx.reader.backup.BackupSettingsScreen
@@ -88,6 +82,21 @@ import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@Composable
+private fun HeaderActionButton(icon: Int, description: String, onClick: () -> Unit) {
+    OutlinedIconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp),
+        shape = CircleShape
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = description,
+            modifier = Modifier.size(24.dp)
+        )
+    }
+}
+
 private val AidexGreen = Color(0xFF73D338)
 private val AidexGreenDark = Color(0xFF2F7D32)
 
@@ -104,36 +113,8 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val themeMode by vm.themeMode.collectAsState()
-            val systemDark = isSystemInDarkTheme()
-
-            val useDark = themeMode.isDark(systemDark)
-            val colors = trailColors(themeMode, systemDark)
-
-            SideEffect {
-                WindowCompat
-                    .getInsetsController(
-                        window,
-                        window.decorView
-                    )
-                    .apply {
-                        isAppearanceLightStatusBars =
-                            !useDark
-                        isAppearanceLightNavigationBars =
-                            !useDark
-                    }
-            }
-
-            val typography = Typography().let { base ->
-                if(themeMode == AppThemeMode.CLINICAL_CLEAR) base.copy(
-                    bodySmall=base.bodyMedium, labelSmall=base.labelMedium,
-                    bodyMedium=base.bodyLarge, titleMedium=base.titleLarge
-                ) else base
-            }
-            CompositionLocalProvider(LocalTrailTheme provides themeMode) {
-                MaterialTheme(colorScheme = colors, typography = typography,
-                    shapes = Shapes(medium=RoundedCornerShape(18.dp),large=RoundedCornerShape(22.dp))) {
-                    AidexApp(vm)
-                }
+            GlucoTrailTheme(themeMode, window) {
+                AidexApp(vm)
             }
         }
     }
@@ -237,52 +218,9 @@ private fun AidexApp(vm: AidexViewModel) {
                     serial.uppercase()
                 ]
 
-            when {
-                live ==
-                    null ->
-                    saved
-
-                saved ==
-                    null ->
-                    live
-
-                (
-                    saved.reading
-                        ?.sensorMinute
-                        ?: -1
-                ) >
-                    (
-                        live.reading
-                            ?.sensorMinute
-                            ?: -1
-                    ) ->
-                    saved
-
-                (
-                    saved.reading
-                        ?.sensorMinute
-                        ?: -1
-                ) ==
-                    (
-                        live.reading
-                            ?.sensorMinute
-                            ?: -1
-                    ) &&
-                    (
-                        saved.reading
-                            ?.receivedAtMs
-                            ?: 0L
-                    ) >
-                    (
-                        live.reading
-                            ?.receivedAtMs
-                            ?: 0L
-                    ) ->
-                    saved
-
-                else ->
-                    live
-            }
+            // The database keeps the original measurement timestamp when
+            // duplicate advertisements repeat the same sensor minute.
+            saved ?: live?.takeIf { it.reading?.crcValid == true }
         }
 
     val selectedSensor =
@@ -299,21 +237,18 @@ private fun AidexApp(vm: AidexViewModel) {
                                         reading =
                                             reading,
                                         events =
-                                            calibrationEvents
+                                            calibrationEvents.filter { it.serial.equals(reading.serial, true) }
                                     )
                             }
                 )
             }
 
-    /*
-     * The main dashboard shows a continuous history across sensor
-     * replacements. The database assigns real wall-clock timestamps to live
-     * and recovered readings, so a previous sensor stays visible as one
-     * continuous time-based graph. (Dual Sensor Monitoring keeps its own
-     * two-sensor comparison view.)
-     */
-    val selectedHistory =
-        combinedRecentHistory
+    // Only show readings from the sensor that was primary at each timestamp.
+    // Keep the original independent streams available for overlap comparison.
+    val primarySensorTimeline by vm.primarySensorTimeline.collectAsState()
+    val selectedHistory = remember(combinedRecentHistory, primarySensorTimeline, selectedSerial) {
+        PrimarySensorTimeline.filter(combinedRecentHistory, primarySensorTimeline, selectedSerial)
+    }
 
     /*
      * The selected sensor is owned by the 24/7 foreground monitoring scanner.
@@ -454,322 +389,309 @@ private fun AidexApp(vm: AidexViewModel) {
                 .then(trailBackdrop())
                 .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            Row(
+            if (screen == Screen.SETTINGS_GLUCORING) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { screen = Screen.HOME; settingsExpanded = true }) { Text("‹ Settings") }
+                    Text("GlucoTrail", modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                Row(
-                    verticalAlignment =
-                        Alignment.CenterVertically,
-                    horizontalArrangement =
-                        Arrangement.spacedBy(
-                            4.dp
-                        )
-                ) {
-                    if (
-                        screen !=
-                        Screen.HOME
+                val showHome = screen != Screen.HOME
+                val hasSensor = selectedSerial != null
+                val singleRow = HeaderLayoutPolicy.useSingleRow(
+                    maxWidth.value, LocalDensity.current.fontScale, showHome, hasSensor
+                )
+                val navigation: @Composable (Modifier) -> Unit = { modifier ->
+                    Row(
+                        modifier = modifier,
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        TextButton(
-                            onClick = {
-                                if (
-                                    screen ==
-                                    Screen.START
-                                ) {
-                                    vm.cancelActivation()
-                                    activationRepairMode =
+                        if (showHome) {
+                            HeaderActionButton(
+                                icon = R.drawable.ic_header_home,
+                                description = "Home",
+                                onClick = {
+                                    if (screen == Screen.START) {
+                                        vm.cancelActivation()
+                                        activationRepairMode = false
+                                    }
+                                    screen = Screen.HOME
+                                }
+                            )
+                        }
+                        Text(
+                            "GlucoTrail",
+                            modifier = Modifier.weight(1f),
+                            style = if (showHome) MaterialTheme.typography.titleLarge
+                                else MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                val actions: @Composable () -> Unit = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasSensor) {
+                            HeaderActionButton(
+                                icon = R.drawable.ic_header_notes,
+                                description = "Notes",
+                                onClick = { screen = Screen.NOTES }
+                            )
+                            HeaderActionButton(
+                                icon = R.drawable.ic_header_dashboard,
+                                description = "Dashboard",
+                                onClick = { screen = Screen.DASHBOARD }
+                            )
+                        }
+                        Box {
+                            HeaderActionButton(
+                                icon = R.drawable.ic_header_settings,
+                                description = "Settings",
+                                onClick = { settingsExpanded = true }
+                            )
+                            DropdownMenu(
+                                expanded =
+                                    settingsExpanded,
+                                onDismissRequest = {
+                                    settingsExpanded =
                                         false
                                 }
-
-                                screen =
-                                    Screen.HOME
-                            }
-                        ) {
-                            Text(
-                                "‹ Home"
-                            )
-                        }
-                    }
-
-                    Text(
-                        "GlucoTrail",
-                        style =
-                            MaterialTheme
-                                .typography
-                                .headlineMedium,
-                        fontWeight =
-                            FontWeight.Bold
-                    )
-                }
-
-                Row(
-                    horizontalArrangement =
-                        Arrangement.spacedBy(
-                            6.dp
-                        ),
-                    verticalAlignment =
-                        Alignment.CenterVertically
-                ) {
-                    if (
-                        selectedSerial !=
-                        null
-                    ) {
-                        OutlinedIconButton(
-                            onClick = {
-                                screen =
-                                    Screen.NOTES
-                            },
-                            shape =
-                                CircleShape
-                        ) {
-                            Text(
-                                "✎",
-                                style =
-                                    MaterialTheme
-                                        .typography
-                                        .titleLarge
-                            )
-                        }
-
-                        OutlinedIconButton(
-                            onClick = {
-                                screen =
-                                    Screen.DASHBOARD
-                            },
-                            shape =
-                                CircleShape
-                        ) {
-                            Text(
-                                "▦",
-                                style =
-                                    MaterialTheme
-                                        .typography
-                                        .titleLarge
-                            )
-                        }
-                    }
-
-                    Box {
-                        OutlinedIconButton(
-                            onClick = { settingsExpanded = true },
-                            shape = CircleShape
-                        ) {
-                            Text("⚙", style = MaterialTheme.typography.titleLarge)
-                        }
-
-                    DropdownMenu(
-                        expanded =
-                            settingsExpanded,
-                        onDismissRequest = {
-                            settingsExpanded =
-                                false
-                        }
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Sensor  ›"
-                                )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.SETTINGS_SENSOR
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = { Text("Dual Sensor Monitoring") },
-                            onClick = {
-                                settingsExpanded = false
-                                screen = Screen.DUAL_SENSOR
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Diagnostics"
-                                )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.DIAGNOSTICS
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "24/7 Monitoring"
-                                )
-                            },
-                            enabled =
-                                selectedSerial !=
-                                    null,
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                showContinuousMonitoringDialog =
-                                    true
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = { Text("Fitness") },
-                            onClick = { settingsExpanded = false; screen = Screen.FITNESS }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Fitness Settings") },
-                            onClick = { settingsExpanded = false; screen = Screen.SETTINGS_FITNESS }
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("Insulin Settings") },
-                            onClick = { settingsExpanded = false; screen = Screen.SETTINGS_INSULIN }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Glucose  ›"
-                                )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.SETTINGS_GLUCOSE
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "GlucoRing  ›"
-                                )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.SETTINGS_GLUCORING
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (
-                                        calibrationEvents
-                                            .lastOrNull()
-                                            ?.offsetMgDl !=
-                                        null &&
-                                        calibrationEvents
-                                            .lastOrNull()
-                                            ?.offsetMgDl !=
-                                        0
-                                    ) {
-                                        "Calibration ✓"
-                                    } else {
-                                        "Calibration"
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Sensor  ›"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.SETTINGS_SENSOR
                                     }
                                 )
-                            },
-                            enabled =
-                                rawSelectedSensor
-                                    ?.reading !=
-                                null,
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                showCalibrationDialog =
-                                    true
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Alarm Settings"
+        
+                                DropdownMenuItem(
+                                    text = { Text("Dual Sensor Monitoring") },
+                                    onClick = {
+                                        settingsExpanded = false
+                                        screen = Screen.DUAL_SENSOR
+                                    }
                                 )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                showAlarmSettingsDialog =
-                                    true
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "A1C Estimate"
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Diagnostics"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.DIAGNOSTICS
+                                    }
                                 )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                showA1cEstimateDialog =
-                                    true
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = { Text("App Updates  ›") },
-                            onClick = {
-                                settingsExpanded = false
-                                context.startActivity(Intent(context, com.aidexx.reader.updates.AppUpdatesActivity::class.java))
-                            }
-                        )
-
-                        HorizontalDivider()
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Data & Backup  ›"
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "24/7 Monitoring"
+                                        )
+                                    },
+                                    enabled =
+                                        selectedSerial !=
+                                            null,
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        showContinuousMonitoringDialog =
+                                            true
+                                    }
                                 )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.SETTINGS_BACKUP
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Appearance  ›"
+        
+                                DropdownMenuItem(
+                                    text = { Text("Fitness") },
+                                    onClick = { settingsExpanded = false; screen = Screen.FITNESS }
                                 )
-                            },
-                            onClick = {
-                                settingsExpanded =
-                                    false
-
-                                screen =
-                                    Screen.SETTINGS_APPEARANCE
+                                DropdownMenuItem(
+                                    text = { Text("Fitness Settings") },
+                                    onClick = { settingsExpanded = false; screen = Screen.SETTINGS_FITNESS }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Insulin Settings") },
+                                    onClick = { settingsExpanded = false; screen = Screen.SETTINGS_INSULIN }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Glucose  ›"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.SETTINGS_GLUCOSE
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "GlucoRing  ›"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.SETTINGS_GLUCORING
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (
+                                                calibrationEvents
+                                                    .lastOrNull()
+                                                    ?.offsetMgDl !=
+                                                null &&
+                                                calibrationEvents
+                                                    .lastOrNull()
+                                                    ?.offsetMgDl !=
+                                                0
+                                            ) {
+                                                "Calibration ✓"
+                                            } else {
+                                                "Calibration"
+                                            }
+                                        )
+                                    },
+                                    enabled =
+                                        rawSelectedSensor
+                                            ?.reading !=
+                                        null,
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        showCalibrationDialog =
+                                            true
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Alarm Settings"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        showAlarmSettingsDialog =
+                                            true
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "A1C Estimate"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        showA1cEstimateDialog =
+                                            true
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = { Text("App Updates  ›") },
+                                    onClick = {
+                                        settingsExpanded = false
+                                        context.startActivity(Intent(context, com.aidexx.reader.updates.AppUpdatesActivity::class.java))
+                                    }
+                                )
+        
+                                HorizontalDivider()
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Data & Backup  ›"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.SETTINGS_BACKUP
+                                    }
+                                )
+        
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Appearance  ›"
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsExpanded =
+                                            false
+        
+                                        screen =
+                                            Screen.SETTINGS_APPEARANCE
+                                    }
+                                )
                             }
-                        )
+                        }
                     }
+                }
+                if (singleRow) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        navigation(Modifier.weight(1f))
+                        actions()
+                    }
+                } else {
+                    // Keep every action visible on narrow windows or with enlarged text.
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        navigation(Modifier.fillMaxWidth())
+                        actions()
                     }
                 }
             }
@@ -2914,6 +2836,7 @@ private fun HomeScreen(
                         )
 
                         GlucoseHistoryChart(
+                            vm = vm,
                             history =
                                 history,
                             notes =
@@ -3352,6 +3275,7 @@ private fun GlucoseDashboard(
                 )
 
                 GlucoseHistoryChart(
+                    vm = vm,
                     history =
                         history,
                     notes =
@@ -7212,6 +7136,7 @@ private fun GlucoseHero(
      */
     val heroColor =
         when {
+            !reading.isWarmup && minutesAgo >= 5 -> Color(0xFFB0A4A0)
             displayedMmol <= 3.0 ->
                 Color(0xFFB71C1C)
 
@@ -7236,6 +7161,8 @@ private fun GlucoseHero(
     val heroContentColor = if(modern) MaterialTheme.colorScheme.onSurface else statusContentColor
     val statusLabel = when {
         reading.isWarmup -> "Warming up"
+        minutesAgo >= 5 -> "Stale reading"
+        !reading.valid || !reading.crcValid -> "Unverified reading"
         displayedMmol <= 3.0 -> "Very low"
         reading.glucoseMmol <= glucoseLimits.lowMmol -> "Low"
         reading.glucoseMmol <= glucoseLimits.highMmol -> "In range"
@@ -7446,6 +7373,7 @@ private fun GlucoseHero(
 
 @Composable
 private fun GlucoseHistoryChart(
+    vm: AidexViewModel,
     history: List<AidexReading>,
     notes: List<GlucoseNote>,
     rangeHours: Int,
@@ -7494,30 +7422,20 @@ private fun GlucoseHistoryChart(
         wallClockNowMs -
             rangeMs
 
+    val primarySensorTimeline by vm.primarySensorTimeline.collectAsState()
+    val selectedSerial by vm.selectedSerial.collectAsState()
+    val replacementSerial by vm.replacementSerial.collectAsState()
+    val storedHistory by vm.combinedRecentHistory.collectAsState()
     val allValidReadings =
-        remember(
-            history,
-            currentReading.sensorMinute,
-            currentReading.receivedAtMs,
-            currentReading.glucoseMgDl
-        ) {
-            (
-                history +
-                    currentReading
+        remember(storedHistory, history, currentReading, primarySensorTimeline, selectedSerial,
+            replacementSerial, wallClockNowMs) {
+            PrimarySensorTimeline.chartHistory(
+                storedHistory + history + currentReading, primarySensorTimeline,
+                selectedSerial, replacementSerial, wallClockNowMs
             )
-                .filter {
-                    it.crcValid &&
-                        it.valid &&
-                        !it.isWarmup
-                }
-                .associateBy {
-                    "${it.serial.uppercase()}:${it.sensorMinute}"
-                }
-                .values
-                .sortedBy {
-                    it.receivedAtMs
-                }
         }
+    fun isRecovered(reading: AidexReading): Boolean =
+        !PrimarySensorTimeline.isPrimaryAt(reading, primarySensorTimeline)
 
     val latestReading =
         allValidReadings.maxByOrNull {
@@ -7528,7 +7446,7 @@ private fun GlucoseHistoryChart(
         allValidReadings
             .asSequence()
             .filter {
-                it.serial.equals(
+                !isRecovered(it) && it.serial.equals(
                     currentReading.serial,
                     ignoreCase =
                         true
@@ -7821,6 +7739,16 @@ private fun GlucoseHistoryChart(
                     MaterialTheme
                         .colorScheme
                         .onSurfaceVariant
+            )
+        }
+
+        val recoveredColor = Color(0xFFFFB74D)
+        if (points.any { isRecovered(it) }) {
+            Text(
+                "Orange: verified replacement history (gap fill only)",
+                color = recoveredColor,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(top = 4.dp)
             )
         }
 
@@ -8446,8 +8374,7 @@ private fun GlucoseHistoryChart(
                                 segment.first()
 
                             drawCircle(
-                                color =
-                                    pointColor,
+                                color = if (isRecovered(only)) recoveredColor else pointColor,
                                 radius =
                                     7f,
                                 center =
@@ -8504,8 +8431,7 @@ private fun GlucoseHistoryChart(
                         drawPath(
                             path =
                                 path,
-                            color =
-                                lineColor,
+                            color = if (isRecovered(segment.first())) recoveredColor else lineColor,
                             style =
                                 Stroke(
                                     width =
@@ -8528,11 +8454,10 @@ private fun GlucoseHistoryChart(
 
                         if (
                             previous != null &&
-                            reading.receivedAtMs -
-                                previous.receivedAtMs >
-                            INTERNAL_GRAPH_GAP_MINUTES
-                                .toLong() *
-                                60_000L
+                            (!previous.serial.equals(reading.serial, ignoreCase = true) ||
+                                isRecovered(previous) != isRecovered(reading) ||
+                                reading.receivedAtMs - previous.receivedAtMs >
+                                INTERNAL_GRAPH_GAP_MINUTES.toLong() * 60_000L)
                         ) {
                             drawSegment()
                         }
@@ -8548,8 +8473,7 @@ private fun GlucoseHistoryChart(
                         ?.let {
                                 last ->
                             drawCircle(
-                                color =
-                                    pointColor,
+                                color = if (isRecovered(last)) recoveredColor else pointColor,
                                 radius =
                                     11f,
                                 center =
@@ -8857,7 +8781,7 @@ private fun GlucoseHistoryChart(
                                                     .glucoseMgDl
                                                     .toDouble()
                                             )
-                                    }",
+                                    }${if (isRecovered(selected)) " • Replacement" else ""}",
                                 modifier =
                                     Modifier.padding(
                                         horizontal =
@@ -11689,976 +11613,255 @@ private fun SensorCard(
 private fun StartSensorScreen(
     vm: AidexViewModel,
     replacementMode: Boolean = false,
-    initialSerial: String? =
-        null,
-    initialBleAddress: String? =
-        null,
-    repairMode: Boolean =
-        false,
+    initialSerial: String? = null,
+    initialBleAddress: String? = null,
+    repairMode: Boolean = false,
     onBack: () -> Unit
 ) {
-    val context =
-        LocalContext.current
+    val context = LocalContext.current
+    val nearby by vm.sensors.collectAsState()
+    val scan by vm.scanStatus.collectAsState()
+    val saved by vm.savedSensors.collectAsState()
+    val primary by vm.selectedSerial.collectAsState()
+    val replacement by vm.replacementSerial.collectAsState()
+    val activation by vm.activation.collectAsState()
+    val now = maxOf(rememberWallClockNowMs(), System.currentTimeMillis())
+    val repairSerial = initialSerial.takeIf { repairMode }
+    val overlap = !repairMode && (replacementMode || primary != null)
+    var serial by remember(initialSerial) { mutableStateOf(initialSerial.orEmpty().uppercase()) }
+    var tappedAddress by remember(initialBleAddress) { mutableStateOf(initialBleAddress) }
+    var qrSerial by remember { mutableStateOf<String?>(null) }
+    var agreed by remember { mutableStateOf(false) }
+    var verified by remember { mutableStateOf(false) }
+    var confirmation by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var expectedPrimary by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
 
-    val nearbySensors by
-        vm.sensors
-            .collectAsState()
-
-    val scanStatus by
-        vm.scanStatus
-            .collectAsState()
-
-    val glucoseUnit by
-        vm.glucoseUnit
-            .collectAsState()
-
-    var selectedBleAddress by remember(
-        initialBleAddress,
-        repairMode
-    ) {
-        mutableStateOf<String?>(
-            initialBleAddress
-        )
+    val running = activation.stage !in setOf(ActivationStage.IDLE, ActivationStage.FAILED, ActivationStage.STARTED)
+    val match = SensorIdentification.exactMatch(serial, nearby, now)
+    val valid = AidexProtocol.isValidSerial(serial)
+    fun previouslyUsed(sensor: AidexSensor): Boolean =
+        vm.sensorActivationStartedAt(sensor.serial) != null ||
+            SensorIdentification.hasUsage(saved[sensor.serial.uppercase()]) ||
+            SensorIdentification.hasUsage(sensor)
+    fun blocked(sensor: AidexSensor): String? = SensorIdentification.blockReason(
+        sensor, primary, replacement, primary?.let { saved[it.uppercase()]?.address },
+        replacement?.let { saved[it.uppercase()]?.address }, previouslyUsed(sensor), repairSerial
+    )
+    val matchProblem = match?.let { sensor ->
+        blocked(sensor) ?: if (tappedAddress != null && !SensorIdentification.same(tappedAddress, sensor.address))
+            "Bluetooth address changed; select the matching sensor again" else null
     }
-
-    var serial by remember(
-        initialSerial,
-        repairMode
-    ) {
-        mutableStateOf(
-            initialSerial
-                ?.trim()
-                ?.uppercase()
-                .orEmpty()
-        )
+    val scanner = remember {
+        GmsBarcodeScanning.getClient(context, GmsBarcodeScannerOptions.Builder().enableAutoZoom().build())
     }
-
-    var agreed by remember(
-        repairMode
-    ) {
-        mutableStateOf(
-            false
-        )
-    }
-
-    val activation by
-        vm.activation
-            .collectAsState()
-
-    val scannerOptions =
-        remember {
-            GmsBarcodeScannerOptions
-                .Builder()
-                .enableAutoZoom()
-                .build()
+    LaunchedEffect(activation.stage) {
+        if (activation.stage == ActivationStage.STARTED) {
+            val result = vm.finishConfirmedActivation()
+            if (result == null) onBack() else error = result
         }
+    }
+    LaunchedEffect(primary, replacement, serial, tappedAddress) {
+        verified = false
+        agreed = false
+        confirmation = null
+    }
 
-    val codeScanner =
-        remember {
-            GmsBarcodeScanning
-                .getClient(
-                    context,
-                    scannerOptions
-                )
-        }
-
-    LaunchedEffect(
-        activation.stage,
-        activation.serial
-    ) {
-        if (
-            activation.stage ==
-            ActivationStage.STARTED &&
-            AidexProtocol
-                .isValidSerial(
-                    activation.serial
-                )
-        ) {
-            vm.recordSensorActivation(activation.serial)
-            if (replacementMode) {
-                val address = activation.address ?: selectedBleAddress
-                if (!address.isNullOrBlank()) {
-                    vm.configureReplacementSensor(
-                        AidexSensor(
-                            name = "AiDEX X-${activation.serial}",
-                            serial = activation.serial,
-                            address = address,
-                            rssi = -100,
-                            reading = null
-                        )
-                    )
+    confirmation?.let { (confirmedSerial, address) ->
+        AlertDialog(
+            onDismissRequest = { confirmation = null },
+            title = { Text(if (repairMode) "Confirm sensor repair" else "Confirm sensor activation") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Serial: $confirmedSerial", fontWeight = FontWeight.Bold)
+                    Text("Bluetooth: $address")
+                    Text(when {
+                        repairMode -> "Complete only the previously diagnosed uninitialized sensor."
+                        overlap -> "Your current sensor remains primary while this replacement starts."
+                        else -> "This sensor will become your primary sensor after startup."
+                    })
+                    Text("Verify this serial against the physical sensor or packaging before continuing.")
                 }
-            } else {
-                vm.selectSensor(activation.serial)
-            }
-            vm.cancelActivation()
-            onBack()
-        }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    confirmation = null
+                    error = vm.activateConfirmed(confirmedSerial, address, expectedPrimary, repairSerial)
+                }) { Text("Confirm activation") }
+            },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } }
+        )
     }
-
-    val activationRunning =
-        activation.stage in
-            setOf(
-                ActivationStage
-                    .CONNECTING,
-                ActivationStage
-                    .DISCOVERING_SERVICES,
-                ActivationStage
-                    .REQUESTING_MASTER_KEY,
-                ActivationStage
-                    .READING_SESSION_KEY,
-                ActivationStage
-                    .REQUESTING_DEVICE_INFO,
-                ActivationStage
-                    .BONDING,
-                ActivationStage
-                    .SETTING_TIME,
-                ActivationStage
-                    .FINALIZING
-            )
-
-    val serialValid =
-        AidexProtocol
-            .isValidSerial(
-                serial
-            )
-
     LazyColumn(
-        modifier =
-            Modifier
-                .fillMaxSize(),
-        verticalArrangement =
-            Arrangement.spacedBy(
-                12.dp
-            ),
-        contentPadding =
-            PaddingValues(
-                bottom =
-                    28.dp
-            )
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 28.dp)
     ) {
         item {
-            Column(
-                verticalArrangement =
-                    Arrangement.spacedBy(
-                        4.dp
-                    )
-            ) {
-                Text(
-                    if (
-                        repairMode
-                    ) {
-                        "Complete Sensor Activation"
-                    } else {
-                        if (replacementMode) "Activate Replacement Sensor" else "Start New Sensor"
-                    },
-                    style =
-                        MaterialTheme
-                            .typography
-                            .headlineSmall,
-                    fontWeight =
-                        FontWeight.Bold
-                )
-
-                Text(
-                    if (
-                        repairMode
-                    ) {
-                        "GlucoTrail securely read this sensor's start-time state and found it uninitialized. This page will run the controlled startup sequence for the selected sensor."
-                    } else {
-                        "Use this only for a new AiDEX X sensor that has not already been started."
-                    },
-                    style =
-                        MaterialTheme
-                            .typography
-                            .bodyMedium,
-                    color =
-                        MaterialTheme
-                            .colorScheme
-                            .onSurfaceVariant
-                )
-            }
+            Text(when {
+                repairMode -> "Complete Sensor Activation"
+                overlap -> "Activate Replacement Sensor"
+                else -> "Start New Sensor"
+            }, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("Match the serial on the sensor or packaging. Signal strength is not proof of identity.",
+                style = MaterialTheme.typography.bodyMedium)
         }
-
-        item {
-            Card(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-            ) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                16.dp
-                            ),
-                    verticalArrangement =
-                        Arrangement.spacedBy(
-                            8.dp
-                        )
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth(),
-                        horizontalArrangement =
-                            Arrangement
-                                .SpaceBetween,
-                        verticalAlignment =
-                            Alignment
-                                .CenterVertically
-                    ) {
-                        Text(
-                            "Nearby Bluetooth sensors",
-                            style =
-                                MaterialTheme
-                                    .typography
-                                    .titleMedium,
-                            fontWeight =
-                                FontWeight.Bold
-                        )
-
-                        if (
-                            scanStatus.running
-                        ) {
-                            CircularProgressIndicator(
-                                modifier =
-                                    Modifier
-                                        .size(
-                                            20.dp
-                                        ),
-                                strokeWidth =
-                                    2.dp
-                            )
-                        }
-                    }
-
-                    Text(
-                        if (
-                            nearbySensors
-                                .isEmpty()
-                        ) {
-                            "Scanning for nearby AiDEX X / LinX sensors…"
-                        } else {
-                            "${nearbySensors.size} compatible sensor${if (nearbySensors.size == 1) "" else "s"} found. Tap the new sensor below."
-                        },
-                        style =
-                            MaterialTheme
-                                .typography
-                                .bodySmall,
-                        color =
-                            MaterialTheme
-                                .colorScheme
-                                .onSurfaceVariant
-                    )
-
-                    if (
-                        nearbySensors
-                            .isEmpty()
-                    ) {
-                        Text(
-                            "BLE packets: ${scanStatus.totalResults} · AiDEX candidates: ${scanStatus.aidexCandidates}",
-                            style =
-                                MaterialTheme
-                                    .typography
-                                    .labelSmall
-                        )
-                    }
-
-                    scanStatus
-                        .lastError
-                        ?.let {
-                                error ->
-                            Text(
-                                error,
-                                color =
-                                    MaterialTheme
-                                        .colorScheme
-                                        .error,
-                                style =
-                                    MaterialTheme
-                                        .typography
-                                        .bodySmall
-                            )
-                        }
+        if (primary != null || replacement != null) item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    primary?.let { Text("Current sensor: $it (protected)", fontWeight = FontWeight.Bold) }
+                    replacement?.let { Text("Replacement sensor: $it (protected)", fontWeight = FontWeight.Bold) }
+                    if (overlap) Text("Current monitoring and alarms remain assigned to the primary sensor.")
                 }
             }
         }
-
-        items(
-            items =
-                nearbySensors,
-            key = {
-                    sensor ->
-                sensor.address
-            }
-        ) {
-                sensor ->
-            val selected =
-                selectedBleAddress
-                    ?.equals(
-                        sensor.address,
-                        ignoreCase =
-                            true
-                    ) ==
-                    true
-
-            Card(
-                modifier =
-                    Modifier
-                        .fillMaxWidth(),
-                colors =
-                    CardDefaults
-                        .cardColors(
-                            containerColor =
-                                if (
-                                    selected
-                                ) {
-                                    MaterialTheme
-                                        .colorScheme
-                                        .primaryContainer
-                                } else {
-                                    MaterialTheme
-                                        .colorScheme
-                                        .surfaceVariant
-                                }
-                        )
-            ) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                14.dp
-                            ),
-                    verticalArrangement =
-                        Arrangement.spacedBy(
-                            5.dp
-                        )
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth(),
-                        horizontalArrangement =
-                            Arrangement
-                                .SpaceBetween,
-                        verticalAlignment =
-                            Alignment
-                                .CenterVertically
-                    ) {
-                        Text(
-                            sensor.name,
-                            fontWeight =
-                                FontWeight.Bold
-                        )
-
-                        if (
-                            selected
-                        ) {
-                            Text(
-                                "Selected",
-                                color =
-                                    MaterialTheme
-                                        .colorScheme
-                                        .primary,
-                                fontWeight =
-                                    FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    Text(
-                        "Serial: ${sensor.serial}"
-                    )
-
-                    Text(
-                        "BLE: ${sensor.address} · Signal: ${sensor.rssi} dBm",
-                        style =
-                            MaterialTheme
-                                .typography
-                                .bodySmall
-                    )
-
-                    sensor.reading
-                        ?.let {
-                                reading ->
-                            if (
-                                reading.crcValid &&
-                                reading.valid &&
-                                !reading.isWarmup
-                            ) {
-                                Text(
-                                    "${glucoseUnit.formatGlucoseFromMgDl(reading.glucoseMgDl.toDouble())} ${reading.trendArrow} · sensor minute ${reading.sensorMinute}",
-                                    style =
-                                        MaterialTheme
-                                            .typography
-                                            .bodySmall
-                                )
-                            } else if (
-                                reading.isWarmup
-                            ) {
-                                Text(
-                                    "Warm-up · sensor minute ${reading.sensorMinute}",
-                                    style =
-                                        MaterialTheme
-                                            .typography
-                                            .bodySmall
-                                )
-                            }
-                        }
-
-                    Button(
-                        enabled =
-                            !activationRunning &&
-                                AidexProtocol
-                                    .isValidSerial(
-                                        sensor.serial
-                                    ),
-                        onClick = {
-                            serial =
-                                sensor.serial
-                                    .trim()
-                                    .uppercase()
-                            selectedBleAddress =
-                                sensor.address
-                        },
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                    ) {
-                        Text(
-                            if (
-                                selected
-                            ) {
-                                "Selected"
+        item {
+            Card {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Verify sensor serial", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Button(enabled = !running && !repairMode, onClick = {
+                        scanner.startScan().addOnSuccessListener { barcode ->
+                            val decoded = SensorIdentification.serialFromCode(barcode.rawValue)
+                            if (decoded == null) {
+                                error = "QR format not recognized. Enter the printed 10-character serial manually."
                             } else {
-                                "Select This Sensor"
+                                serial = decoded
+                                tappedAddress = null
+                                qrSerial = decoded
+                                verified = false
+                                agreed = false
+                                error = null
                             }
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Card(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-            ) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                16.dp
-                            ),
-                    verticalArrangement =
-                        Arrangement.spacedBy(
-                            12.dp
-                        )
-                ) {
-                    Text(
-                        "Manual / QR fallback",
-                        style =
-                            MaterialTheme
-                                .typography
-                                .titleMedium,
-                        fontWeight =
-                            FontWeight.Bold
-                    )
-
+                        }.addOnFailureListener { error = "QR scan unavailable. Enter the printed serial manually." }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Scan QR / Data Matrix") }
                     OutlinedTextField(
-                        value =
-                            serial,
-                        onValueChange = {
-                            selectedBleAddress =
-                                null
-                            serial =
-                                it
-                                    .trim()
-                                    .uppercase()
-                        },
-                        label = {
-                            Text(
-                                "Sensor serial"
-                            )
-                        },
-                        supportingText = {
-                            when {
-                                serial.isBlank() ->
-                                    Text(
-                                        "Choose a nearby Bluetooth sensor above, or enter/scan the serial manually."
-                                    )
-
-                                serialValid ->
-                                    Text(
-                                        "Sensor serial looks valid."
-                                    )
-
-                                else ->
-                                    Text(
-                                        "Serial format is not valid yet."
-                                    )
-                            }
-                        },
-                        isError =
-                            serial.isNotBlank() &&
-                                !serialValid,
-                        singleLine =
-                            true,
-                        enabled =
-                            !activationRunning,
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
+                        value = serial, onValueChange = {
+                            serial = it.trim().uppercase()
+                            tappedAddress = null
+                            qrSerial = null
+                            verified = false
+                            agreed = false
+                            error = null
+                        }, label = { Text("Sensor serial") }, singleLine = true,
+                        enabled = !running && !repairMode,
+                        isError = serial.isNotBlank() && !valid,
+                        modifier = Modifier.fillMaxWidth()
                     )
-
-                    OutlinedButton(
+                    Text(when {
+                        serial.isBlank() -> "Scan the package, enter its serial, or select a nearby sensor."
+                        !valid -> "Enter a valid 10-character sensor serial."
+                        match == null -> "Waiting for a unique, recent Bluetooth match. Move closer to the sensor."
+                        matchProblem != null -> matchProblem
+                        qrSerial == serial -> "QR serial matches Bluetooth: ${match.address}"
+                        else -> "Serial matches Bluetooth: ${match.address}"
+                    }, color = if (matchProblem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Nearby Bluetooth sensors", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (scan.running) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            }
+            Text(if (nearby.isEmpty()) "Waiting for AiDEX X / LinX advertisements…" else "RSSI updates with received BLE packets; move closer for a stronger signal.")
+            scan.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+        items(nearby.sortedWith(compareBy<AidexSensor> {
+            blocked(it) != null
+        }.thenByDescending { SensorIdentification.isFresh(it, now) }.thenByDescending { it.rssi }), key = { it.address }) { sensor ->
+            val fresh = SensorIdentification.isFresh(sensor, now)
+            val selected = match?.address == sensor.address
+            val reason = blocked(sensor)
+            val label = when {
+                SensorIdentification.same(sensor.serial, primary) -> "Current sensor"
+                SensorIdentification.same(sensor.serial, replacement) -> "Replacement sensor"
+                previouslyUsed(sensor) -> "Previously used"
+                else -> "Usage not verified"
+            }
+            Card(colors = CardDefaults.cardColors(containerColor =
+                if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(sensor.serial, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Text(label, fontWeight = FontWeight.SemiBold)
+                    Text("BLE: ${sensor.address}", style = MaterialTheme.typography.bodySmall)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.height(20.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            repeat(4) { i ->
+                                Box(Modifier.width(5.dp).height((6 + i * 4).dp).background(
+                                    if (fresh && i < SensorIdentification.signalBars(sensor.rssi)) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp)))
+                            }
+                        }
+                        Text(if (fresh) "${sensor.rssi} dBm" else "Signal stale / not seen recently")
+                    }
+                    if (reason != null) Text(reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Button(enabled = !running && fresh && reason == null && AidexProtocol.isValidSerial(sensor.serial),
                         onClick = {
-                            codeScanner
-                                .startScan()
-                                .addOnSuccessListener {
-                                        barcode ->
-                                    selectedBleAddress =
-                                        null
-                                    serial =
-                                        barcode
-                                            .rawValue
-                                            ?.trim()
-                                            ?.uppercase()
-                                            .orEmpty()
-                                }
-                        },
-                        enabled =
-                            !activationRunning,
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(
-                                    min =
-                                        48.dp
-                                )
-                    ) {
-                        Text(
-                            "Scan QR / Data Matrix"
-                        )
+                            serial = sensor.serial.uppercase()
+                            tappedAddress = sensor.address
+                            qrSerial = null
+                            verified = false
+                            agreed = false
+                            error = null
+                        }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (selected) "Matched" else "Select sensor")
                     }
                 }
             }
         }
-
         item {
-            Card(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-            ) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                16.dp
-                            ),
-                    verticalArrangement =
-                        Arrangement.spacedBy(
-                            10.dp
-                        )
-                ) {
-                    Text(
-                        "Safety Confirmation",
-                        style =
-                            MaterialTheme
-                                .typography
-                                .titleMedium,
-                        fontWeight =
-                            FontWeight.Bold
-                    )
-
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth(),
-                        verticalAlignment =
-                            Alignment.Top
-                    ) {
-                        Checkbox(
-                            checked =
-                                agreed,
-                            onCheckedChange = {
-                                agreed =
-                                    it
-                            },
-                            enabled =
-                                !activationRunning
-                        )
-
-                        Spacer(
-                            Modifier.width(
-                                8.dp
-                            )
-                        )
-
-                        Text(
-                            if (
-                                repairMode
-                            ) {
-                                "I understand that GlucoTrail detected an uninitialized sensor start time and that completing activation will write the sensor clock/start state using the experimental startup sequence."
-                            } else {
-                                "I understand that new-sensor activation in GlucoTrail is experimental and has only been validated against a limited number of known-good startup captures."
-                            },
-                            modifier =
-                                Modifier
-                                    .weight(
-                                        1f
-                                    )
-                                    .padding(
-                                        top =
-                                            10.dp
-                                    ),
-                            style =
-                                MaterialTheme
-                                    .typography
-                                    .bodyMedium
-                        )
-                    }
-
-                    Text(
-                        "The official AiDEX application should remain available while this activation workflow is being validated.",
-                        style =
-                            MaterialTheme
-                                .typography
-                                .bodySmall,
-                        color =
-                            MaterialTheme
-                                .colorScheme
-                                .onSurfaceVariant
-                    )
-                }
+            OutlinedButton(onClick = { showHistory = !showHistory }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showHistory) "Hide sensor history" else "Show sensor history")
             }
         }
-
+        if (showHistory) {
+            val history = saved.values.filter { AidexProtocol.isValidSerial(it.serial) }.sortedBy { it.serial }
+            if (history.isEmpty()) item { Text("No saved sensor records.") }
+            items(history, key = { "history-${it.serial}" }) { sensor ->
+                val usage = when {
+                    SensorIdentification.same(sensor.serial, primary) -> "Current"
+                    SensorIdentification.same(sensor.serial, replacement) -> "Replacement"
+                    previouslyUsed(sensor) -> "Previously used"
+                    else -> "Previously observed; usage unknown"
+                }
+                ListItem(headlineContent = { Text(sensor.serial) }, supportingContent = { Text(usage) })
+            }
+        }
         item {
-            Button(
-                enabled =
-                    serialValid &&
-                        agreed &&
-                        !activationRunning,
-                onClick = {
-                    val selectedAddress =
-                        selectedBleAddress
-
-                    if (
-                        !selectedAddress
-                            .isNullOrBlank()
-                    ) {
-                        val manager =
-                            context
-                                .getSystemService(
-                                    BluetoothManager::class.java
-                                )
-
-                        val adapter =
-                            manager
-                                .adapter
-
-                        val device =
-                            runCatching {
-                                adapter
-                                    ?.getRemoteDevice(
-                                        selectedAddress
-                                    )
+            Card {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Safety confirmation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = verified, onCheckedChange = { verified = it }, enabled = !running && match != null && matchProblem == null)
+                        Text("I checked the physical sensor or packaging and the serial matches $serial.")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = agreed, onCheckedChange = { agreed = it }, enabled = !running)
+                        Text(if (repairMode) "I understand this experimental repair writes the sensor clock/start state."
+                            else "I understand activation is experimental. Keep the official AiDEX application available.")
+                    }
+                    Button(enabled = !running && valid && match != null && matchProblem == null && verified && agreed,
+                        onClick = {
+                            match?.let {
+                                expectedPrimary = primary
+                                confirmation = it.serial to it.address
                             }
-                                .getOrNull()
-
-                        if (
-                            device !=
-                            null
-                        ) {
-                            vm.activate(
-                                device,
-                                serial,
-                                preservePrimaryMonitoring = replacementMode
-                            )
-                        } else {
-                            scanForExactSensor(
-                                context,
-                                serial
-                            ) {
-                                    fallbackDevice ->
-                                vm.activate(
-                                    fallbackDevice,
-                                    serial,
-                                    preservePrimaryMonitoring = replacementMode
-                                )
-                            }
-                        }
-                    } else {
-                        scanForExactSensor(
-                            context,
-                            serial
-                        ) {
-                                device ->
-                            vm.activate(
-                                device,
-                                serial,
-                                preservePrimaryMonitoring = replacementMode
-                            )
-                        }
-                    }
-                },
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(
-                            min =
-                                54.dp
-                        )
-            ) {
-                Text(
-                    if (
-                        activationRunning
-                    ) {
-                        if (
-                            repairMode
-                        ) {
-                            "Completing Activation…"
-                        } else {
-                            "Starting Sensor…"
-                        }
-                    } else if (
-                        repairMode
-                    ) {
-                        "Complete Sensor Activation"
-                    } else {
-                        if (
-                            selectedBleAddress !=
-                            null
-                        ) {
-                            "Start Selected Sensor"
-                        } else {
-                            "Find and Start Sensor"
-                        }
-                    }
-                )
-            }
-        }
-
-        item {
-            Card(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-            ) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                16.dp
-                            ),
-                    verticalArrangement =
-                        Arrangement.spacedBy(
-                            6.dp
-                        )
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth(),
-                        verticalAlignment =
-                            Alignment.CenterVertically,
-                        horizontalArrangement =
-                            Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            "Activation Status",
-                            style =
-                                MaterialTheme
-                                    .typography
-                                    .titleMedium,
-                            fontWeight =
-                                FontWeight.Bold
-                        )
-
-                        if (
-                            activationRunning
-                        ) {
-                            CircularProgressIndicator(
-                                modifier =
-                                    Modifier.size(
-                                        22.dp
-                                    ),
-                                strokeWidth =
-                                    3.dp
-                            )
-                        }
-                    }
-
-                    Text(
-                        activation.message,
-                        style =
-                            MaterialTheme
-                                .typography
-                                .bodyMedium,
-                        fontWeight =
-                            FontWeight.SemiBold
-                    )
-
-                    activation.address
-                        ?.let {
-                            Text(
-                                "BLE: $it",
-                                style =
-                                    MaterialTheme
-                                        .typography
-                                        .bodySmall
-                            )
-                        }
-
-                    if (
-                        activation.stage ==
-                        ActivationStage.STARTED
-                    ) {
-                        Text(
-                            "Sensor startup completed. Return to the main screen and select/monitor the active sensor.",
-                            style =
-                                MaterialTheme
-                                    .typography
-                                    .bodySmall,
-                            color =
-                                MaterialTheme
-                                    .colorScheme
-                                    .primary
-                        )
-                    }
-
-                    activation.error
-                        ?.let {
-                            Text(
-                                it,
-                                style =
-                                    MaterialTheme
-                                        .typography
-                                        .bodySmall,
-                                color =
-                                    MaterialTheme
-                                        .colorScheme
-                                        .error
-                            )
-                        }
+                        }, modifier = Modifier.fillMaxWidth()) { Text(if (repairMode) "Review sensor repair" else "Review activation") }
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    Text(activation.message)
+                    activation.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    if (running) CircularProgressIndicator()
+                    activation.log.takeLast(10).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }
-
-        if (
-            activation.log
-                .isNotEmpty()
-        ) {
-            item {
-                Card(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                ) {
-                    Column(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(
-                                    16.dp
-                                ),
-                        verticalArrangement =
-                            Arrangement.spacedBy(
-                                8.dp
-                            )
-                    ) {
-                        Text(
-                            "Activation Log",
-                            style =
-                                MaterialTheme
-                                    .typography
-                                    .titleMedium,
-                            fontWeight =
-                                FontWeight.Bold
-                        )
-
-                        activation.log
-                            .takeLast(
-                                20
-                            )
-                            .forEach {
-                                    line ->
-                                Text(
-                                    "• $line",
-                                    style =
-                                        MaterialTheme
-                                            .typography
-                                            .bodySmall
-                                )
-                            }
-                    }
-                }
-            }
-        }
-
         item {
-            OutlinedButton(
-                onClick = {
-                    vm.cancelActivation()
-                    onBack()
-                },
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(
-                            min =
-                                48.dp
-                        )
-            ) {
-                Text(
-                    "← Return to Main Screen"
-                )
+            OutlinedButton(onClick = { vm.cancelActivation(); onBack() }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (running) "Cancel activation" else "Return to main screen")
             }
         }
     }
-}
-
-@Suppress("MissingPermission")
-private fun scanForExactSensor(
-    context: android.content.Context,
-    serial: String,
-    onFound: (android.bluetooth.BluetoothDevice) -> Unit
-) {
-    val manager = context.getSystemService(BluetoothManager::class.java)
-    val adapter: BluetoothAdapter = manager.adapter ?: return
-    val scanner = adapter.bluetoothLeScanner ?: return
-    val settings = ScanSettings.Builder()
-        .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-        .setLegacy(true)
-        .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
-        .build()
-
-    lateinit var callback: ScanCallback
-    callback = object : ScanCallback() {
-        override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val record = result.scanRecord ?: return
-            val raw = RawAdvertisementParser.parse(record.bytes)
-            val fallbackName = try { result.device.name } catch (_: SecurityException) { null }
-            val name = raw.localName ?: record.deviceName ?: fallbackName ?: return
-            val foundSerial = AidexProtocol.serialFromName(name) ?: return
-            if (foundSerial.equals(serial, ignoreCase = true)) {
-                scanner.stopScan(this)
-                onFound(result.device)
-            }
-        }
-    }
-
-    // Deliberately unfiltered for AiDEX X legacy ADV + scan response compatibility.
-    scanner.startScan(null, settings, callback)
 }
 
 @Composable

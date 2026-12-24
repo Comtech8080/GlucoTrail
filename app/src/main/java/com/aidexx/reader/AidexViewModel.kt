@@ -26,6 +26,7 @@ import com.aidexx.reader.data.DailyPatternReport
 import com.aidexx.reader.data.GlucoseNote
 import com.aidexx.reader.data.NotePhotoStore
 import com.aidexx.reader.data.GlucosePeriodSummaryReport
+import com.aidexx.reader.data.PrimarySensorTimeline
 import com.aidexx.reader.data.SensorOverlapComparison
 import com.aidexx.reader.data.SensorUsageReport
 import com.aidexx.reader.data.TimeInRangeReport
@@ -83,6 +84,13 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
     )
     val selectedSerial: StateFlow<String?> = _selectedSerial.asStateFlow()
 
+    private val _primarySensorTimeline = MutableStateFlow(
+        PrimarySensorTimeline.restore(
+            prefs.getString(PrimarySensorTimeline.PREF_KEY, null), _selectedSerial.value
+        )
+    )
+    internal val primarySensorTimeline = _primarySensorTimeline.asStateFlow()
+
     private val _overlapOldSerial = MutableStateFlow(prefs.getString("overlap_old_serial", null))
     val overlapOldSerial: StateFlow<String?> = _overlapOldSerial.asStateFlow()
     private val _overlapNewSerial = MutableStateFlow(prefs.getString("overlap_new_serial", null))
@@ -90,9 +98,17 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
 
     // Background scan receiver can promote the next sensor while UI is open.
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "selected_sensor_serial" || key == PrimarySensorTimeline.PREF_KEY) {
+            _primarySensorTimeline.value = PrimarySensorTimeline.restore(
+                prefs.getString(PrimarySensorTimeline.PREF_KEY, null),
+                prefs.getString("selected_sensor_serial", null)
+            )
+        }
         if (key == "selected_sensor_serial") {
             val newPrimary = prefs.getString("selected_sensor_serial", null)
             if (_selectedSerial.value != newPrimary) {
+                _calibrationEvents.value = emptyList()
+                _selectedSensorActivationStartedAtMs.value = null
                 _selectedSerial.value = newPrimary
                 newPrimary?.let { serial ->
                     viewModelScope.launch(Dispatchers.IO) {
@@ -100,10 +116,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
                         loadCalibrations(serial)
                         resolveSelectedSensorActivationStart(serial)
                         loadCombinedRecentHistory()
+                        refreshSavedSensors()
+                        refreshOverlapComparison()
                     }
                 }
             }
         }
+        if (key == "overlap_old_serial") _overlapOldSerial.value = prefs.getString(key, null)
+        if (key == "overlap_new_serial") _overlapNewSerial.value = prefs.getString(key, null)
         if (key == "replacement_sensor_serial") {
             _replacementSerial.value = prefs.getString("replacement_sensor_serial", null)
         }
@@ -161,6 +181,7 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
         val address = sensor.address.trim().uppercase()
         require(serial.isNotBlank() && address.isNotBlank())
         require(!serial.equals(_selectedSerial.value, ignoreCase = true))
+        com.aidexx.reader.data.SensorHandover.resetReplacement(getApplication<Application>(), serial)
         prefs.edit()
             .putString("replacement_sensor_serial", serial)
             .putString("replacement_sensor_address", address)
@@ -193,6 +214,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Compare two independently saved raw sensor streams, never autocalibrate. */
+    fun handoverStatus(): String = com.aidexx.reader.data.SensorHandover.diagnostic(getApplication<Application>())
+    fun handoverCompletedAt(): Long? = prefs.getLong("handover_completed_at_ms", 0L).takeIf { it > 0L }
+
+    fun replacementConnectionStatus(serial: String?): String? =
+        prefs.getString("replacement_gatt_status", null).takeIf {
+            serial != null && prefs.getString("replacement_gatt_status_serial", null).equals(serial, true)
+        }
+
     fun refreshOverlapComparison() {
         val primary = _overlapOldSerial.value ?: _selectedSerial.value ?: return
         val replacement = _overlapNewSerial.value ?: _replacementSerial.value ?: return
@@ -350,17 +379,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
                         reading.valid &&
                         !reading.isWarmup
                     ) {
-                        appendRecentReading(reading)
-                        appendAdvertisementBackfillToMemory(
-                            reading
-                        )
+                        loadRecentHistory(reading.serial)
 
                     }
 
                     val key = sensor.serial.uppercase()
                     _savedSensors.value =
                         _savedSensors.value.toMutableMap().apply {
-                            put(key, sensor)
+                            put(key, historyDb.loadSavedSensors().firstOrNull { it.serial.equals(key, true) } ?: sensor)
                         }
                 }
             }
@@ -395,6 +421,7 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
                         _selectedSerial.value
                             ?.uppercase()
 
+                    if (selected != event.serial) refreshSavedSensors()
                     if (
                         selected ==
                         event.serial
@@ -610,7 +637,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectSensor(serial: String) {
         val normalized = serial.trim().uppercase()
-        prefs.edit().putString("selected_sensor_serial", normalized).apply()
+        prefs.edit()
+            .putString(PrimarySensorTimeline.PREF_KEY, PrimarySensorTimeline.change(
+                prefs.getString(PrimarySensorTimeline.PREF_KEY, null),
+                prefs.getString("selected_sensor_serial", null),
+                normalized, System.currentTimeMillis()
+            ))
+            .putString("selected_sensor_serial", normalized)
+            .apply()
         _selectedSerial.value = normalized
         _selectedSensorActivationStartedAtMs.value =
             prefs
@@ -653,7 +687,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
      * It only removes the currently selected sensor from the dashboard.
      */
     fun clearSelectedSensor() {
-        prefs.edit().remove("selected_sensor_serial").apply()
+        prefs.edit()
+            .putString(PrimarySensorTimeline.PREF_KEY, PrimarySensorTimeline.change(
+                prefs.getString(PrimarySensorTimeline.PREF_KEY, null),
+                prefs.getString("selected_sensor_serial", null),
+                null, System.currentTimeMillis()
+            ))
+            .remove("selected_sensor_serial")
+            .apply()
         _selectedSerial.value = null
         _selectedSensorActivationStartedAtMs.value = null
 
@@ -858,21 +899,71 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startScanning() = scanner.start()
     fun stopScanning() = scanner.stop()
-    fun activate(
-        device: BluetoothDevice,
+    private data class PendingActivation(val serial: String, val address: String, val primary: String?, val repair: Boolean)
+    private var pendingActivation: PendingActivation? = null
+
+    /** Revalidate the live serial/address and protected slots at the actual GATT boundary. */
+    fun activateConfirmed(
         serial: String,
-        preservePrimaryMonitoring: Boolean = false
-    ) {
-        // On replacement activation the primary sensor must remain active.
-        // Separate GATT clients may still be subject to Android BLE limits;
-        // this path requires real two-sensor hardware validation.
-        if (!preservePrimaryMonitoring) {
-            pauseContinuousMonitoringForActivation()
+        address: String,
+        expectedPrimary: String?,
+        repairSerial: String? = null
+    ): String? {
+        if (activation.value.stage !in setOf(
+                com.aidexx.reader.protocol.ActivationStage.IDLE,
+                com.aidexx.reader.protocol.ActivationStage.FAILED
+            )) return "Activation already in progress"
+        val primary = prefs.getString("selected_sensor_serial", null)
+        val replacement = prefs.getString("replacement_sensor_serial", null)
+        if (primary != expectedPrimary) return "Current sensor changed; review your selection again"
+        val target = SensorIdentification.exactMatch(serial, sensors.value, System.currentTimeMillis())
+            ?: return "Wait for one fresh Bluetooth match to the verified serial"
+        if (!SensorIdentification.same(address, target.address)) return "Bluetooth address changed; verify again"
+        val saved = savedSensors.value
+        val reason = SensorIdentification.blockReason(
+            target, primary, replacement, primary?.let { saved[it.uppercase()]?.address },
+            prefs.getString("replacement_sensor_address", null),
+            sensorActivationStartedAt(serial) != null || SensorIdentification.hasUsage(saved[serial.uppercase()]) ||
+                historyDb.loadLatestReading(serial)?.let { it.crcValid && it.sensorMinute > 0 } == true,
+            repairSerial
+        )
+        if (reason != null) return reason
+        val device = runCatching {
+            getApplication<Application>().getSystemService(BluetoothManager::class.java)
+                ?.adapter?.getRemoteDevice(target.address)
+        }.getOrNull() ?: return "Bluetooth device is unavailable"
+
+        // Never stop the primary service when starting a second sensor.
+        if (primary == null || repairSerial != null) pauseContinuousMonitoringForActivation()
+        pendingActivation = PendingActivation(target.serial, target.address, primary, repairSerial != null)
+        activator.start(device, target.serial)
+        return null
+    }
+
+    /** Only commit the originally confirmed slot after a successful handshake. */
+    fun finishConfirmedActivation(): String? {
+        val pending = pendingActivation ?: return "No confirmed activation is pending"
+        val state = activation.value
+        if (state.stage != com.aidexx.reader.protocol.ActivationStage.STARTED ||
+            !SensorIdentification.same(state.serial, pending.serial) ||
+            !SensorIdentification.same(state.address, pending.address)) return "Activation identity changed"
+        recordSensorActivation(pending.serial)
+        if (prefs.getString("selected_sensor_serial", null) != pending.primary ||
+            (!pending.repair && !prefs.getString("replacement_sensor_serial", null).isNullOrBlank())) {
+            cancelActivation()
+            return "Sensor started, but monitoring slots changed. Review Existing Sensor before selecting it."
         }
-        activator.start(device, serial)
+        if (pending.primary != null && !pending.repair) {
+            configureReplacementSensor(AidexSensor("AiDEX X-${pending.serial}", pending.serial, pending.address, -100, null))
+        } else {
+            selectSensor(pending.serial)
+        }
+        cancelActivation()
+        return null
     }
 
     fun cancelActivation() {
+        pendingActivation = null
         activator.cancel()
 
         AlarmMonitorController.sync(
@@ -1381,11 +1472,8 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadCalibrations(
         serial: String
     ) {
-        _calibrationEvents.value =
-            historyDb
-                .loadCalibrations(
-                    serial
-                )
+        val events = historyDb.loadCalibrations(serial)
+        if (_selectedSerial.value.equals(serial, true)) _calibrationEvents.value = events
     }
 
     private fun loadNotes(

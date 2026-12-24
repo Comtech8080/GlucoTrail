@@ -34,7 +34,8 @@ data class AidexSensor(
     val serial: String,
     val address: String,
     val rssi: Int,
-    val reading: AidexReading?
+    val reading: AidexReading?,
+    val lastAdvertisedAtMs: Long = 0L
 )
 
 enum class ActivationStage {
