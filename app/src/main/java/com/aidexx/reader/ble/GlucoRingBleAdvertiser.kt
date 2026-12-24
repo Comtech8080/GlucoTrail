@@ -29,7 +29,7 @@ import android.annotation.SuppressLint
  *   byte 10..11   high limit mg/dL, uint16 little-endian
  */
 @SuppressLint("MissingPermission")
-class GlucoRingBleAdvertiser(context: Context) {
+class GlucoRingBleAdvertiser(private val context: Context) {
 
     companion object {
         val SERVICE_UUID: UUID =
@@ -38,10 +38,48 @@ class GlucoRingBleAdvertiser(context: Context) {
         private const val PAYLOAD_VERSION: Int = 0x01
     }
 
-    private val advertiser: BluetoothLeAdvertiser? =
+    private val advertiser: BluetoothLeAdvertiser?
+        get() =
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)
             ?.adapter
             ?.bluetoothLeAdvertiser
+
+    private val appContext = context.applicationContext
+    private val handler = Handler(Looper.getMainLooper())
+    private var glucose: ByteArray? = null
+    private var glucoseAt = 0L
+    private var extra: ByteArray? = null
+    private var extraAt = 0L
+    private var frame = 0
+    private var profileIndex = 0
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!enabled || glucose == null) return
+            val now = System.currentTimeMillis()
+            val reading = glucose!!.copyOf()
+            if (now - glucoseAt !in 0L..90_000L) {
+                reading[1] = (reading[1].toInt() and 2).toByte()
+                reading[6] = -1; reading[7] = -1
+            }
+            val profiles = com.aidexx.reader.RingProfiles.packets(appContext)
+            val supplemental = extra?.copyOf()?.also {
+                if (now - extraAt !in 0L..60_000L || !com.aidexx.reader.RingProfiles.insulin(appContext)) it[1] = 0
+                val c = java.util.Calendar.getInstance()
+                val minute = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+                it[6] = minute.toByte(); it[7] = (minute shr 8).toByte()
+            }
+            val payload = when (frame++ and 3) {
+                1 -> supplemental ?: reading
+                3 -> if (profiles.isNotEmpty()) profiles[(profileIndex++ and Int.MAX_VALUE) % profiles.size] else supplemental ?: reading
+                else -> reading
+            }
+            stopAdvertising()
+            handler.postDelayed({
+                if (enabled && glucose != null) send(payload)
+            }, 250L)
+            handler.postDelayed(this, 5_000L)
+        }
+    }
 
     @Volatile
     private var enabled = true
@@ -62,14 +100,11 @@ class GlucoRingBleAdvertiser(context: Context) {
         valid: Boolean = true,
         mmol: Boolean = false,
         lowMgDl: Int = 70,
-        highMgDl: Int = 180
+        highMgDl: Int = 180,
+        receivedAtMs: Long = System.currentTimeMillis(),
+        insulinPacket: ByteArray? = null
     ) {
         if (!enabled) return
-
-        val adv = advertiser ?: run {
-            Log.w("GlucoRing", "BLE advertiser not available on this device")
-            return
-        }
 
         val flags = (if (valid) 0x01 else 0x00) or (if (mmol) 0x02 else 0x00)
         val payload = byteArrayOf(
@@ -87,6 +122,19 @@ class GlucoRingBleAdvertiser(context: Context) {
             ((highMgDl shr 8) and 0xFF).toByte()
         )
 
+        handler.post {
+            if (!enabled) return@post
+            val wasIdle = glucose == null
+            glucose = payload
+            glucoseAt = receivedAtMs
+            extra = insulinPacket?.copyOf()
+            extraAt = System.currentTimeMillis()
+            if (wasIdle) handler.post(tick)
+        }
+    }
+
+    private fun send(payload: ByteArray) {
+        val adv = try { advertiser } catch (_: SecurityException) { null } ?: return
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
@@ -97,77 +145,24 @@ class GlucoRingBleAdvertiser(context: Context) {
             .addServiceData(ParcelUuid(SERVICE_UUID), payload)
             .build()
 
-        // Replace any in-flight advertisement so the payload actually updates.
-        // Calling startAdvertising() repeatedly without stopping the old one can
-        // fail with ADVERTISE_FAILED_TOO_MANY_ADVERTISERS on some devices, which
-        // leaves the ring stuck on the previous reading.
-        stopAdvertising()
-
-        // stopAdvertising() is asynchronous; starting immediately can fail with
-        // ADVERTISE_FAILED_TOO_MANY_ADVERTISERS while the old slot is released.
-        // Pause briefly so the BLE stack frees the slot before we restart.
-        try {
-            Thread.sleep(200L)
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-
-        startAdvertising(
-            adv,
-            settings,
-            data,
-            glucoseMgDl,
-            trendRaw,
-            quality,
-            attemptsLeft = 1
-        )
-    }
-
-    private fun startAdvertising(
-        adv: BluetoothLeAdvertiser,
-        settings: AdvertiseSettings,
-        data: AdvertiseData,
-        glucoseMgDl: Int,
-        trendRaw: Int,
-        quality: Int,
-        attemptsLeft: Int
-    ) {
         val callback = object : AdvertiseCallback() {
-            override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
-                Log.i(
-                    "GlucoRing",
-                    "Reading advertised: $glucoseMgDl mg/dL, trend $trendRaw, quality $quality"
-                )
-            }
             override fun onStartFailure(errorCode: Int) {
-                Log.e("GlucoRing", "Advertise failed: $errorCode")
-                activeCallback = null
-                if (attemptsLeft > 0) {
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        startAdvertising(
-                            adv,
-                            settings,
-                            data,
-                            glucoseMgDl,
-                            trendRaw,
-                            quality,
-                            attemptsLeft - 1
-                        )
-                    }, 500L)
-                }
+                Log.w("GlucoRing", "Advertise failed: $errorCode; next frame will retry")
             }
         }
         activeCallback = callback
-
-        try {
-            adv.startAdvertising(settings, data, callback)
-        } catch (e: SecurityException) {
-            Log.w("GlucoRing", "BLE advertise permission missing: ${e.message}")
-        }
+        try { adv.startAdvertising(settings, data, callback) }
+        catch (e: SecurityException) { Log.w("GlucoRing", "BLE advertise permission missing") }
+        catch (e: IllegalStateException) { Log.w("GlucoRing", "Bluetooth unavailable") }
     }
 
     fun stop() {
-        stopAdvertising()
+        handler.post {
+            handler.removeCallbacksAndMessages(null)
+            glucose = null
+            extra = null
+            stopAdvertising()
+        }
     }
 
     private fun stopAdvertising() {

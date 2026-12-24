@@ -2478,7 +2478,7 @@ private fun GlucoRingSettingsScreen(
     Column(
         modifier =
             Modifier
-                .fillMaxSize()
+                .fillMaxSize().verticalScroll(rememberScrollState())
                 .padding(
                     top = 4.dp
                 )
@@ -2539,6 +2539,8 @@ private fun GlucoRingSettingsScreen(
             Modifier.height(18.dp)
         )
 
+        RingDisplaySettings()
+        Spacer(Modifier.height(18.dp))
         Text(
             "Service UUID",
             style =

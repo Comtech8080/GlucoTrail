@@ -12,8 +12,8 @@ android {
         applicationId = "com.aidexx.reader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 127
-        versionName = "0.1.60.48"
+        versionCode = 128
+        versionName = "0.1.60.49"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
