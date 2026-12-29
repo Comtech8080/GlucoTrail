@@ -33,6 +33,7 @@ data class BackupEntry(
 
 data class BackupSummary(
     val folderConfigured: Boolean,
+    val folderStatus: BackupFolderStatus,
     val autoEnabled: Boolean,
     val passphraseConfigured: Boolean,
     val lastBackupAtMs: Long,
@@ -55,16 +56,76 @@ object AidexBackupManager {
     private const val APP_PREFS_FILE = "aidexx_reader.xml"
     private const val MIME = "application/octet-stream"
 
-    fun summary(context: Context): BackupSummary {
+    fun summary(
+        context: Context,
+        folderStatus: BackupFolderStatus = savedFolderStatus(context)
+    ): BackupSummary {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return BackupSummary(
             folderConfigured = treeUri(context) != null,
+            folderStatus = folderStatus,
             autoEnabled = prefs.getBoolean(KEY_AUTO_ENABLED, false),
             passphraseConfigured = BackupPassphraseStore.hasPassphrase(context),
             lastBackupAtMs = prefs.getLong(KEY_LAST_BACKUP_AT, 0L),
             lastBackupName = prefs.getString(KEY_LAST_BACKUP_NAME, null),
-            lastError = prefs.getString(KEY_LAST_ERROR, null)
+            lastError = prefs.getString(KEY_LAST_ERROR, null)?.let(::friendlyError)
         )
+    }
+
+    private fun friendlyError(message: String): String =
+        if (message.contains("Permission Denial", ignoreCase = true) ||
+            message.contains("ACTION_OPEN_DOCUMENT", ignoreCase = true)) {
+            BackupFolderAccess.RECONNECT_REQUIRED.message
+        } else message
+
+    private fun savedFolderStatus(context: Context, tree: Uri? = treeUri(context)): BackupFolderStatus {
+        if (tree == null) return BackupFolderStatus(BackupFolderAccess.NOT_SELECTED)
+        return runCatching {
+            val grants = context.contentResolver.persistedUriPermissions.filter { it.uri == tree }
+            BackupFolderStatus(BackupFolderAccessPolicy.grantStatus(
+                hasFolder = true,
+                isTree = tree.scheme == "content" && DocumentsContract.isTreeUri(tree),
+                read = grants.any { it.isReadPermission },
+                write = grants.any { it.isWritePermission }
+            ))
+        }.getOrElse { BackupFolderStatus(BackupFolderAccess.RECONNECT_REQUIRED) }
+    }
+
+    fun hasPersistedFolderAccess(context: Context): Boolean =
+        savedFolderStatus(context).access == BackupFolderAccess.CHECKING
+
+    /** Call on an IO thread; even a persisted grant can point to an unavailable folder. */
+    fun inspectBackupFolder(context: Context): BackupFolderStatus = inspectTree(context, treeUri(context))
+
+    private fun inspectTree(context: Context, tree: Uri?): BackupFolderStatus {
+        val saved = savedFolderStatus(context, tree)
+        if (saved.access != BackupFolderAccess.CHECKING || tree == null) return saved
+        return try {
+            val document = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_FLAGS
+            )
+            context.contentResolver.query(document, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return BackupFolderStatus(BackupFolderAccess.UNAVAILABLE)
+                val nameIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val flagsIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
+                val directory = mimeIndex >= 0 && cursor.getString(mimeIndex) == DocumentsContract.Document.MIME_TYPE_DIR
+                val create = if (flagsIndex >= 0 && !cursor.isNull(flagsIndex)) {
+                    cursor.getInt(flagsIndex) and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE != 0
+                } else null
+                BackupFolderStatus(
+                    access = BackupFolderAccessPolicy.probeStatus(directory, create),
+                    name = if (nameIndex >= 0) cursor.getString(nameIndex) else null
+                )
+            } ?: BackupFolderStatus(BackupFolderAccess.UNAVAILABLE)
+        } catch (_: SecurityException) {
+            BackupFolderStatus(BackupFolderAccess.RECONNECT_REQUIRED)
+        } catch (_: Exception) {
+            BackupFolderStatus(BackupFolderAccess.UNAVAILABLE)
+        }
     }
 
     fun setBackupFolder(
@@ -73,12 +134,19 @@ object AidexBackupManager {
     ) {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
             Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        context.contentResolver.takePersistableUriPermission(uri, flags)
+        try {
+            context.contentResolver.takePersistableUriPermission(uri, flags)
+        } catch (error: SecurityException) {
+            throw IllegalStateException(BackupFolderAccess.RECONNECT_REQUIRED.message, error)
+        }
+        val status = inspectTree(context, uri)
+        check(status.access.canBackUp) { status.access.message }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_TREE_URI, uri.toString())
             .remove(KEY_LAST_ERROR)
             .apply()
+        AidexBackupScheduler.schedule(context)
     }
 
     fun clearBackupFolder(context: Context) {
@@ -124,7 +192,9 @@ object AidexBackupManager {
             ?.let(Uri::parse)
 
     fun listBackups(context: Context): List<BackupEntry> {
-        val tree = treeUri(context) ?: return emptyList()
+        val tree = treeUri(context) ?: error(BackupFolderAccess.NOT_SELECTED.message)
+        val status = inspectTree(context, tree)
+        check(status.access.canList) { status.access.message }
         return listBackupsInTree(context, tree)
     }
 
@@ -133,7 +203,9 @@ object AidexBackupManager {
         manual: Boolean
     ): Result<BackupEntry> = runCatching {
         val tree = treeUri(context)
-            ?: error("Choose a Google Drive backup folder first.")
+            ?: error(BackupFolderAccess.NOT_SELECTED.message)
+        val status = inspectTree(context, tree)
+        check(status.access.canBackUp) { status.access.message }
         val passphrase = BackupPassphraseStore.load(context)
             ?: error("Set a backup password first.")
 
@@ -157,17 +229,18 @@ object AidexBackupManager {
             }.format(Date())
             val name = (if (manual) MANUAL_PREFIX else AUTO_PREFIX) + stamp + EXTENSION
             val target = createDocument(context, tree, name)
-                ?: error("Google Drive did not create the backup file.")
+                ?: error("The selected folder did not create the backup file.")
 
             context.contentResolver.openOutputStream(target, "wt").use { out ->
-                requireNotNull(out) { "Google Drive backup file could not be opened for writing." }
+                requireNotNull(out) { "The backup file could not be opened for writing." }
                 BufferedInputStream(FileInputStream(encrypted)).use { input ->
                     input.copyTo(out)
                 }
             }
 
             if (!manual) {
-                pruneAutomaticBackups(context, tree)
+                // A completed backup is still successful if retention cleanup cannot run.
+                runCatching { pruneAutomaticBackups(context, tree) }
             }
 
             val now = System.currentTimeMillis()
@@ -189,10 +262,15 @@ object AidexBackupManager {
             plainZip.delete()
             encrypted.delete()
         }
+    }.recoverCatching { error ->
+        if (error is SecurityException) {
+            throw IllegalStateException(BackupFolderAccess.RECONNECT_REQUIRED.message, error)
+        }
+        throw error
     }.onFailure { error ->
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_LAST_ERROR, error.message ?: error.javaClass.simpleName)
+            .putString(KEY_LAST_ERROR, friendlyError(error.message ?: error.javaClass.simpleName))
             .apply()
     }
 
@@ -465,7 +543,7 @@ object AidexBackupManager {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, treeId)
         val result = ArrayList<BackupEntry>()
 
-        resolver.query(
+        requireNotNull(resolver.query(
             children,
             arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -477,7 +555,7 @@ object AidexBackupManager {
             null,
             null,
             null
-        )?.use { cursor ->
+        )) { "Could not list backups in the selected folder." }.use { cursor ->
             val idIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
             val modifiedIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)

@@ -11,18 +11,21 @@ object AidexBackupScheduler {
     private const val DAY_MS = 24L * 60L * 60L * 1000L
 
     fun schedule(context: Context) {
-        if (!AidexBackupManager.automaticBackupEnabled(context)) return
-        if (AidexBackupManager.treeUri(context) == null) return
-        if (!BackupPassphraseStore.hasPassphrase(context)) return
+        if (!AidexBackupManager.automaticBackupEnabled(context) ||
+            !AidexBackupManager.hasPersistedFolderAccess(context) ||
+            !BackupPassphraseStore.hasPassphrase(context)) {
+            cancel(context)
+            return
+        }
 
         val alarm = context.getSystemService(AlarmManager::class.java) ?: return
         val pending = pendingIntent(context)
         val next = Calendar.getInstance().apply {
-            add(Calendar.DAY_OF_YEAR, 1)
             set(Calendar.HOUR_OF_DAY, 3)
             set(Calendar.MINUTE, 15)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
         }.timeInMillis
 
         alarm.setInexactRepeating(
