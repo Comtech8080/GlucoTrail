@@ -130,6 +130,9 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
         if (key == "replacement_auto_handover" || key == "replacement_sensor_serial") {
             _autoHandoverEnabled.value = automaticHandoverPreference()
         }
+        if (key == "automatic_overlap_comparison") {
+            _automaticOverlapComparison.value = prefs.getBoolean("automatic_overlap_comparison", true)
+        }
         if (key == "glucoring_enabled") {
             val enabled = prefs.getBoolean("glucoring_enabled", true)
             _glucoRingEnabled.value = enabled
@@ -150,6 +153,15 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoHandoverEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("replacement_auto_handover", enabled).apply()
         _autoHandoverEnabled.value = enabled
+    }
+
+    private val _automaticOverlapComparison =
+        MutableStateFlow(prefs.getBoolean("automatic_overlap_comparison", true))
+    val automaticOverlapComparison: StateFlow<Boolean> = _automaticOverlapComparison.asStateFlow()
+
+    fun setAutomaticOverlapComparison(enabled: Boolean) {
+        prefs.edit().putBoolean("automatic_overlap_comparison", enabled).apply()
+        _automaticOverlapComparison.value = enabled
     }
 
     private val _glucoRingEnabled = MutableStateFlow(

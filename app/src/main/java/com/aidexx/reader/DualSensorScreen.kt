@@ -13,15 +13,23 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import com.aidexx.reader.data.SensorOverlapComparison
+import com.aidexx.reader.data.SensorComparisonAssist
+import com.aidexx.reader.data.CalibrationTimeline
 import com.aidexx.reader.protocol.AidexReading
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private data class PendingReplacementAdjustment(
+    val pair: SensorOverlapComparison.PairedReading,
+    val bloodMgDl: Int
+)
 
 /**
- * An independent comparison page. Readings are displayed, never invented.
- * Automatic CGM-to-CGM calibration is deliberately not offered.
+ * An independent comparison page. Automatic alignment estimates are read-only.
+ * Only an explicitly confirmed, fresh fingerstick can create an app adjustment.
  */
 @Composable
 fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
@@ -36,14 +44,29 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
     val comparison by vm.overlapComparison.collectAsState()
     val autoHandover by vm.autoHandoverEnabled.collectAsState()
     val units by vm.glucoseUnit.collectAsState()
+    val autoComparison by vm.automaticOverlapComparison.collectAsState()
     var graphMode by remember { mutableStateOf(2) }
     var hours by remember { mutableIntStateOf(6) }
-    var fingerstick by remember { mutableStateOf("") }
-    var confirmAdjustment by remember { mutableStateOf(false) }
+    var fingerstick by remember(selected, replacement, units) { mutableStateOf("") }
+    var pendingAdjustment by remember(selected, replacement, units) {
+        mutableStateOf<PendingReplacementAdjustment?>(null)
+    }
     var status by remember { mutableStateOf<String?>(null) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     val old = history[oldSerial?.uppercase()].orEmpty()
     val next = history[newSerial?.uppercase()].orEmpty()
+    val activePrimary = selected
+    val activeReplacement = replacement
+    val primaryAdjustments = calibrationHistory[activePrimary?.uppercase()].orEmpty()
+    val replacementAdjustments = calibrationHistory[activeReplacement?.uppercase()].orEmpty()
+    val alignment = remember(activePrimary, activeReplacement, old, next, primaryAdjustments, nowMs, autoComparison) {
+        if (autoComparison && activePrimary != null && activeReplacement != null &&
+            activePrimary.equals(oldSerial, true) && activeReplacement.equals(newSerial, true)) {
+            SensorComparisonAssist.compare(
+                old, next, activePrimary, activeReplacement, System.currentTimeMillis(), primaryAdjustments
+            )
+        } else null
+    }
 
     LaunchedEffect(selected, replacement, oldSerial, newSerial) {
         while (true) {
@@ -118,6 +141,10 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
         }
         status?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
 
+        if (activePrimary != null && activeReplacement != null) {
+            AutomaticAlignmentCard(autoComparison, vm::setAutomaticOverlapComparison, alignment, units)
+        }
+
         if (selected != null) {
             Text("Glucose graphs", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -163,51 +190,97 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
                 Text("New last valid reading: ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(last.receivedAtMs))}")
             }
             comparison?.let { pair ->
-                val msg = "Difference: %.1f mmol/L (%.0f%%)".format(
-                    pair.differenceMmol, pair.differencePercent
-                )
+                val msg = "Raw difference: ${units.formatGlucoseFromMgDl(pair.differenceMgDl.toDouble())} (${String.format("%.0f", pair.differencePercent)}%)"
                 Text(msg, color = if (pair.significantDisagreement) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                 if (pair.significantDisagreement) {
-                    Text("Sensors disagree. Do not automatically correct the new sensor based on the old one. Check with a fingerstick meter.", style = MaterialTheme.typography.bodySmall)
+                    Text("Sensors disagree. Verify with a fingerstick meter rather than assuming either sensor is correct.", style = MaterialTheme.typography.bodySmall)
                 }
-                OutlinedTextField(
-                    value = fingerstick,
-                    onValueChange = { fingerstick = it },
-                    label = { Text("Fingerstick reading (mmol/L)") },
-                    singleLine = true
-                )
-                val meterMgDl = fingerstick.toDoubleOrNull()
-                    ?.takeIf { it in 1.0..44.4 }
-                    ?.let { (it * 18.0).toInt() }
-                if (meterMgDl != null) {
-                    val reference = SensorOverlapComparison.compareFingerstick(pair, meterMgDl)
-                    Text("Old difference from meter: %.1f mmol/L".format(reference.primaryErrorMgDl / 18.0))
-                    Text("New difference from meter: %.1f mmol/L".format(reference.replacementErrorMgDl / 18.0))
-                    Text("Meter values can be used for a manual display adjustment. The raw sensor data stays unchanged.", style = MaterialTheme.typography.bodySmall)
-                    Button(onClick = { confirmAdjustment = true }) {
-                        Text("Adjust replacement using fingerstick")
-                    }
-                    if (confirmAdjustment) {
-                        AlertDialog(
-                            onDismissRequest = { confirmAdjustment = false },
-                            title = { Text("Confirm display calibration") },
-                            text = {
-                                Text("Apply a time-based display correction to the new sensor using your fingerstick result of ${fingerstick} mmol/L? This does not change sensor firmware or raw readings. Use only a fresh meter result and follow manufacturer guidance.")
-                            },
-                            confirmButton = {
-                                TextButton(onClick = {
-                                    vm.saveCalibration(pair.replacement, meterMgDl)
-                                    status = "Fingerstick-based display adjustment recorded."
-                                    confirmAdjustment = false
-                                }) { Text("Confirm") }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { confirmAdjustment = false }) { Text("Cancel") }
-                            }
+                val reviewNow = System.currentTimeMillis()
+                val currentPair = activePrimary != null && activeReplacement != null &&
+                    pair.primary.serial.equals(activePrimary, true) &&
+                    pair.replacement.serial.equals(activeReplacement, true) &&
+                    SensorOverlapComparison.eligible(pair.primary, reviewNow) &&
+                    SensorOverlapComparison.eligible(pair.replacement, reviewNow)
+                if (currentPair) {
+                    Text("Fingerstick reference", style = MaterialTheme.typography.titleMedium)
+                    Text("Enter one fresh meter reading to compare both sensors. A saved app adjustment changes displayed glucose and alarm inputs, not sensor firmware.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = fingerstick,
+                        onValueChange = { fingerstick = it },
+                        label = { Text("Fingerstick reading (${units.label})") },
+                        singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal
                         )
+                    )
+                    val meterMgDl = fingerstick.trim().replace(',', '.').toDoubleOrNull()
+                        ?.takeIf { it.isFinite() }
+                        ?.let { units.mmolFromDisplay(it) * GlucoseUnit.MG_DL_PER_MMOL_L }
+                        ?.takeIf { it in 18.0..800.0 }
+                        ?.roundToInt()
+                    if (meterMgDl != null) {
+                        val oldDisplayedMgDl = CalibrationTimeline.applyMgDl(
+                            pair.primary.glucoseMgDl.toDouble(), pair.primary.receivedAtMs, primaryAdjustments
+                        )
+                        Text("Primary vs meter: ${units.formatGlucoseFromMgDl(abs(oldDisplayedMgDl - meterMgDl))} difference")
+                        Text("Replacement raw vs meter: ${units.formatGlucoseFromMgDl(abs(pair.replacement.glucoseMgDl - meterMgDl).toDouble())} difference")
+                        val issue = SensorComparisonAssist.manualReferenceIssue(
+                            pair.replacement, reviewNow, replacementAdjustments.maxOfOrNull { it.createdAtMs }, meterMgDl
+                        )
+                        issue?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                        Button(
+                            onClick = { pendingAdjustment = PendingReplacementAdjustment(pair, meterMgDl) },
+                            enabled = issue == null
+                        ) { Text("Review replacement adjustment") }
                     }
+                } else if (activeReplacement != null) {
+                    Text("Waiting for fresh verified readings from the current sensor pair.")
                 }
             } ?: Text("Waiting for two trustworthy readings taken close together.")
+            pendingAdjustment?.let { pending ->
+                var confirmedFreshMeter by remember(pending) { mutableStateOf(false) }
+                AlertDialog(
+                    onDismissRequest = { pendingAdjustment = null },
+                    title = { Text("Confirm fingerstick adjustment") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Replacement raw reading: ${units.formatGlucoseFromMgDl(pending.pair.replacement.glucoseMgDl.toDouble())}")
+                            Text("Your meter: ${units.formatGlucoseFromMgDl(pending.bloodMgDl.toDouble())}")
+                            Text("This app-level adjustment affects displayed glucose and alarms. It is not manufacturer sensor calibration. Follow manufacturer guidance.", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Checkbox(checked = confirmedFreshMeter, onCheckedChange = { confirmedFreshMeter = it })
+                                Text("I measured this with a fingerstick in the last 5 minutes during stable glucose and followed the sensor instructions.")
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = confirmedFreshMeter,
+                            onClick = {
+                                val now = System.currentTimeMillis()
+                                val pair = pending.pair
+                                val currentSlots = pair.primary.serial.equals(vm.selectedSerial.value, true) &&
+                                    pair.replacement.serial.equals(vm.replacementSerial.value, true) &&
+                                    SensorOverlapComparison.eligible(pair.primary, now)
+                                val issue = SensorComparisonAssist.manualReferenceIssue(
+                                    pair.replacement, now, replacementAdjustments.maxOfOrNull { it.createdAtMs }, pending.bloodMgDl
+                                )
+                                if (currentSlots && issue == null) {
+                                    vm.saveCalibration(pair.replacement, pending.bloodMgDl)
+                                    status = "Fingerstick adjustment submitted."
+                                    fingerstick = ""
+                                } else {
+                                    status = issue ?: "Sensor pair changed or reading is no longer current. Review again."
+                                }
+                                pendingAdjustment = null
+                            }
+                        ) { Text("Confirm") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingAdjustment = null }) { Text("Cancel") }
+                    }
+                )
+            }
             if (oldSerial != null || newSerial != null) {
                 Text("Display calibration history", style = MaterialTheme.typography.titleMedium)
                 listOfNotNull(oldSerial, newSerial).distinct().forEach { serial ->
@@ -224,6 +297,63 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
             }
         }
         Text("Readings from expired or unreliable sensors must not be used for treatment decisions. Confirm unexpected readings with a fingerstick meter.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun AutomaticAlignmentCard(
+    enabled: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    result: SensorComparisonAssist.Result?,
+    units: GlucoseUnit
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Calibration assist", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Automatic alignment comparison", modifier = Modifier.weight(1f))
+                Switch(checked = enabled, onCheckedChange = onEnabledChange)
+            }
+            if (!enabled) {
+                Text("Automatic comparison paused.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                when (result?.status) {
+                    SensorComparisonAssist.Status.READY -> {
+                        val ready = requireNotNull(result)
+                        val difference = ready.medianDifferenceMgDl ?: 0.0
+                        val direction = when {
+                            difference > 0 -> "higher"
+                            difference < 0 -> "lower"
+                            else -> "the same"
+                        }
+                        Text(if (difference == 0.0) "Replacement and primary have the same typical reading" else "Replacement typically reads $direction than primary")
+                        Text(
+                            units.formatGlucoseFromMgDl(abs(difference)),
+                            style = MaterialTheme.typography.headlineSmall
+                        )
+                        Text("Primary reference: " + if (ready.usedSavedPrimaryAdjustment)
+                            "includes its saved app adjustment" else "raw sensor values (no saved app adjustment in this window)",
+                            style = MaterialTheme.typography.bodySmall)
+                        val shift = if (units == GlucoseUnit.MMOL_L)
+                            String.format("%+.1f", units.valueFromMgDl(-difference))
+                        else String.format("%+.0f", -difference)
+                        Text("Estimated alignment shift: $shift ${units.label} (not applied)")
+                        Text("${ready.sampleCount} matched readings · ${ready.spanMinutes} min · variation ${units.formatGlucoseFromMgDl(ready.medianAbsoluteDeviationMgDl ?: 0.0)}",
+                            style = MaterialTheme.typography.bodySmall)
+                        if (abs(difference) >= SensorOverlapComparison.DEFAULT_DIFFERENCE_MGDL) {
+                            Text("Persistent difference: check both sensors with a fingerstick.", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    SensorComparisonAssist.Status.COLLECTING ->
+                        Text("Collecting stable overlap readings (${result?.sampleCount ?: 0}/${SensorComparisonAssist.MIN_PAIRS} minimum).")
+                    SensorComparisonAssist.Status.WAITING_FOR_STABLE ->
+                        Text("Waiting for stable trends from both sensors.")
+                    SensorComparisonAssist.Status.WAITING_FOR_CURRENT, null ->
+                        Text("Waiting for fresh, verified readings from both sensors.")
+                }
+                Text("Comparison only. The estimated alignment is never applied to readings, calibration history, alarms or GlucoRing.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
 
