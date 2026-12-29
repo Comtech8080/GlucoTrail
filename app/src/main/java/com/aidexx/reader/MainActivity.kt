@@ -146,7 +146,6 @@ private fun AidexApp(vm: AidexViewModel) {
     var screen by remember { mutableStateOf(Screen.HOME) }
     var settingsExpanded by remember { mutableStateOf(false) }
     var showGlucoseLimitsDialog by remember { mutableStateOf(false) }
-    var showA1cEstimateDialog by remember { mutableStateOf(false) }
     var showAlarmSettingsDialog by remember { mutableStateOf(false) }
     var showContinuousMonitoringDialog by remember {
         mutableStateOf(false)
@@ -542,7 +541,7 @@ private fun AidexApp(vm: AidexViewModel) {
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            "Glucose  ›"
+                                            "Glucose & Calibration  ›"
                                         )
                                     },
                                     onClick = {
@@ -572,38 +571,6 @@ private fun AidexApp(vm: AidexViewModel) {
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            if (
-                                                calibrationEvents
-                                                    .lastOrNull()
-                                                    ?.offsetMgDl !=
-                                                null &&
-                                                calibrationEvents
-                                                    .lastOrNull()
-                                                    ?.offsetMgDl !=
-                                                0
-                                            ) {
-                                                "Calibration ✓"
-                                            } else {
-                                                "Calibration"
-                                            }
-                                        )
-                                    },
-                                    enabled =
-                                        rawSelectedSensor
-                                            ?.reading !=
-                                        null,
-                                    onClick = {
-                                        settingsExpanded =
-                                            false
-        
-                                        showCalibrationDialog =
-                                            true
-                                    }
-                                )
-        
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
                                             "Alarm Settings"
                                         )
                                     },
@@ -612,21 +579,6 @@ private fun AidexApp(vm: AidexViewModel) {
                                             false
         
                                         showAlarmSettingsDialog =
-                                            true
-                                    }
-                                )
-        
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            "A1C Estimate"
-                                        )
-                                    },
-                                    onClick = {
-                                        settingsExpanded =
-                                            false
-        
-                                        showA1cEstimateDialog =
                                             true
                                     }
                                 )
@@ -744,14 +696,6 @@ private fun AidexApp(vm: AidexViewModel) {
                         vm.setGlucoseLimits(lowMmol, highMmol)
                         showGlucoseLimitsDialog = false
                     }
-                )
-            }
-
-            if (showA1cEstimateDialog) {
-                A1cEstimateDialog(
-                    history = selectedHistory,
-                    glucoseUnit = glucoseUnit,
-                    onDismiss = { showA1cEstimateDialog = false }
                 )
             }
 
@@ -979,7 +923,10 @@ private fun AidexApp(vm: AidexViewModel) {
                             onEditLimits = {
                                 showGlucoseLimitsDialog =
                                     true
-                            }
+                            },
+                            calibrationOffsetMgDl = calibrationEvents.lastOrNull()?.offsetMgDl,
+                            calibrationAvailable = rawSelectedSensor?.reading != null,
+                            onOpenCalibration = { showCalibrationDialog = true }
                         )
 
                     Screen.SETTINGS_BACKUP ->
@@ -2255,22 +2202,23 @@ private fun GlucoseSettingsScreen(
         (
             GlucoseUnit
         ) -> Unit,
-    onEditLimits: () -> Unit
+    onEditLimits: () -> Unit,
+    calibrationOffsetMgDl: Int?,
+    calibrationAvailable: Boolean,
+    onOpenCalibration: () -> Unit
 ) {
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
-                .padding(
-                    top =
-                        4.dp
-                )
+                .verticalScroll(rememberScrollState())
+                .padding(top = 4.dp, bottom = 24.dp)
     ) {
         SettingsPageHeader(
             title =
-                "Glucose",
+                "Glucose & Calibration",
             description =
-                "Choose how glucose is displayed and configure your target limits."
+                "Choose how glucose is displayed, configure target limits and manage sensor calibration."
         )
 
         Text(
@@ -2388,6 +2336,43 @@ private fun GlucoseSettingsScreen(
             Text(
                 "Edit Glucose Limits"
             )
+        }
+
+        Spacer(Modifier.height(18.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(18.dp))
+
+        Text(
+            "Calibration",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(6.dp))
+
+        val offset = calibrationOffsetMgDl ?: 0
+        val adjustment = if (offset > 0) "+" else ""
+        Text(
+            if (offset == 0) {
+                "No active adjustment"
+            } else {
+                "Current adjustment: $adjustment${glucoseUnit.formatGlucoseFromMgDl(offset.toDouble())}"
+            },
+            style = MaterialTheme.typography.bodyMedium
+        )
+        if (!calibrationAvailable) {
+            Text(
+                "Select a sensor with a reading to open calibration.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onOpenCalibration,
+            enabled = calibrationAvailable,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Sensor Calibration")
         }
     }
 }
@@ -11075,246 +11060,6 @@ private fun CalibrationDialog(
                         "Cancel"
                     )
                 }
-            }
-        }
-    )
-}
-
-@Composable
-private fun A1cEstimateDialog(
-    history: List<AidexReading>,
-    glucoseUnit: GlucoseUnit,
-    onDismiss: () -> Unit
-) {
-    val validReadings = remember(history) {
-        history
-            .filter {
-                it.crcValid &&
-                    it.valid &&
-                    !it.isWarmup &&
-                    it.glucoseMgDl > 0
-            }
-            .sortedBy { it.receivedAtMs }
-    }
-
-    val automaticAverageMgDl = remember(validReadings) {
-        if (validReadings.isEmpty()) {
-            null
-        } else {
-            validReadings
-                .map { it.glucoseMgDl.toDouble() }
-                .average()
-        }
-    }
-
-    val automaticAverageDisplay =
-        automaticAverageMgDl?.let {
-            glucoseUnit.valueFromMgDl(it)
-        }
-
-    var manualText by remember(
-        automaticAverageDisplay,
-        glucoseUnit
-    ) {
-        mutableStateOf(
-            automaticAverageDisplay?.let {
-                if (glucoseUnit == GlucoseUnit.MMOL_L) {
-                    String.format("%.1f", it)
-                } else {
-                    String.format("%.0f", it)
-                }
-            } ?: ""
-        )
-    }
-
-    val enteredAverage = manualText.toDoubleOrNull()
-    val estimate = enteredAverage
-        ?.takeIf { it > 0.0 }
-        ?.let {
-            if (glucoseUnit == GlucoseUnit.MMOL_L) {
-                A1cCalculator.fromAverageMmol(it)
-            } else {
-                A1cCalculator.fromAverageMgDl(it)
-            }
-        }
-
-    val firstTime =
-        validReadings.firstOrNull()?.receivedAtMs
-    val lastTime =
-        validReadings.lastOrNull()?.receivedAtMs
-
-    val spanMinutes =
-        if (firstTime != null && lastTime != null) {
-            ((lastTime - firstTime) / 60_000L)
-                .coerceAtLeast(0L)
-        } else {
-            0L
-        }
-
-    val spanHours = spanMinutes / 60.0
-    val spanDays = spanHours / 24.0
-
-    val expectedReadings =
-        if (spanMinutes > 0) {
-            spanMinutes + 1
-        } else {
-            validReadings.size.toLong()
-        }
-
-    val coveragePercent =
-        if (expectedReadings > 0) {
-            (
-                validReadings.size.toDouble() /
-                    expectedReadings.toDouble() *
-                    100.0
-            ).coerceIn(0.0, 100.0)
-        } else {
-            0.0
-        }
-
-    val dataConfidenceText = when {
-        validReadings.isEmpty() ->
-            "No sensor history is available yet. Enter an average glucose manually."
-        spanDays >= 14.0 &&
-            coveragePercent >= 70.0 ->
-            "CGM data coverage is strong for an estimate."
-        else ->
-            "Preliminary estimate. More CGM data improves how representative the average is."
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("A1C Estimate") },
-        text = {
-            Column(
-                verticalArrangement =
-                    Arrangement.spacedBy(12.dp)
-            ) {
-                if (estimate != null) {
-                    Card(
-                        colors =
-                            CardDefaults.cardColors(
-                                containerColor =
-                                    MaterialTheme.colorScheme.primaryContainer
-                            )
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            horizontalAlignment =
-                                Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                "Estimated A1C (GMI)",
-                                style =
-                                    MaterialTheme.typography.labelLarge
-                            )
-
-                            Text(
-                                "${String.format("%.1f", estimate.gmiPercent)}%",
-                                style =
-                                    MaterialTheme.typography.displayMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-
-                            Text(
-                                "Average ${
-                                    if (
-                                        glucoseUnit ==
-                                        GlucoseUnit.MMOL_L
-                                    ) {
-                                        glucoseUnit
-                                            .formatGlucoseFromMmol(
-                                                estimate.averageMmol
-                                            )
-                                    } else {
-                                        glucoseUnit
-                                            .formatGlucoseFromMgDl(
-                                                estimate.averageMgDl
-                                            )
-                                    }
-                                }",
-                                style =
-                                    MaterialTheme.typography.bodySmall,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = manualText,
-                    onValueChange = {
-                        manualText = it
-                    },
-                    label = {
-                        Text(
-                            "Average glucose (${glucoseUnit.label})"
-                        )
-                    },
-                    singleLine = true,
-                    keyboardOptions =
-                        KeyboardOptions(
-                            keyboardType =
-                                KeyboardType.Decimal
-                        ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (automaticAverageDisplay != null) {
-                    OutlinedButton(
-                        onClick = {
-                            manualText =
-                                if (
-                                    glucoseUnit ==
-                                    GlucoseUnit.MMOL_L
-                                ) {
-                                    String.format(
-                                        "%.1f",
-                                        automaticAverageDisplay
-                                    )
-                                } else {
-                                    String.format(
-                                        "%.0f",
-                                        automaticAverageDisplay
-                                    )
-                                }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Use Sensor Average")
-                    }
-
-                    Text(
-                        "Sensor data: ${validReadings.size} readings • ${String.format("%.1f", spanHours)} hours • ${String.format("%.0f", coveragePercent)}% coverage",
-                        style =
-                            MaterialTheme.typography.bodySmall,
-                        color =
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Text(
-                    dataConfidenceText,
-                    style =
-                        MaterialTheme.typography.bodySmall
-                )
-
-                HorizontalDivider()
-
-                Text(
-                    "This is a CGM-derived estimate, also called GMI. It is not a laboratory HbA1c measurement and the two values can differ.",
-                    style =
-                        MaterialTheme.typography.bodySmall,
-                    color =
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Done")
             }
         }
     )
