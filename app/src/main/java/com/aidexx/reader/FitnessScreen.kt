@@ -29,11 +29,14 @@ private fun MachineLog.json() = JSONObject().put("id", id).put("name", name).put
     .put("weight", weight).put("sets", sets).put("reps", reps).put("unit", unit)
     .put("useEditedValues", useEditedValues).put("treadmill", treadmill).put("minutes", minutes).put("speed", speed).put("incline", incline)
     .put("distance", distance).put("distanceUnit", distanceUnit).put("enabled", enabled).put("done", done).put("completedAt", completedAt).put("previous", previous)
+    .put("machineNumbers", JSONArray(machineNumbers)).put("selectedMachineNumber", selectedMachineNumber)
 private fun JSONObject.machine() = MachineLog(getString("id"), getString("name"), getString("category"),
     getString("weight"), getString("sets"), getString("reps"), optString("unit", "lb"),
     optBoolean("enabled", true), optBoolean("done"), optLong("completedAt"), optString("previous"),
     optBoolean("treadmill"), optString("minutes", "20"), optString("speed", "3"),
-    optString("incline", "0"), optString("distance", "1"), optString("distanceUnit", "mi"), optBoolean("useEditedValues"))
+    optString("incline", "0"), optString("distance", "1"), optString("distanceUnit", "mi"), optBoolean("useEditedValues"),
+    machineNumbers=normalizeMachineNumbers(optJSONArray("machineNumbers")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()),
+    selectedMachineNumber=optString("selectedMachineNumber"))
 private fun JSONArray.machines() = (0 until length()).map { getJSONObject(it).machine() }
 private fun List<MachineLog>.json() = JSONArray().also { a -> forEach { a.put(it.json()) } }
 
@@ -168,6 +171,9 @@ fun FitnessScreen(settingsOnly: Boolean = false, onBack: (() -> Unit)? = null) {
                         containerColor=if(m.done) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant)) { Column(Modifier.padding(16.dp), verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         Text(m.name, style=MaterialTheme.typography.titleMedium)
                         Text(m.category, style=MaterialTheme.typography.bodySmall)
+                        if(m.machineNumbers.isNotEmpty()) {
+                            MachineNumberPicker(m, inWorkout=store.start>0, onSelect={store.update(m.copy(selectedMachineNumber=it))})
+                        }
                         Text(if(m.previous.isBlank()) "No previous workout" else "Last: ${m.previous}")
                         if(m.treadmill) {
                             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -196,12 +202,24 @@ fun FitnessScreen(settingsOnly: Boolean = false, onBack: (() -> Unit)? = null) {
         } else if(page == "Machines") {
             Text("Common machine functions for any gym. Weight unit: ${store.unit}. Change it in Fitness Settings.")
             Button(onClick={adding=true}, enabled=store.start==0L) { Text("Add custom machine") }
-            Text("Press and hold a machine to edit or remove it.")
+            Text("Edit names and equipment numbers, or remove machines you no longer use.")
             if(store.start>0) Text("Finish the current workout before enabling or adding machines.")
-            LazyColumn { items(store.machines, key={it.id}) { m ->
-                Row(Modifier.fillMaxWidth().combinedClickable(onClick={}, onLongClick={menuMachine=m}, onLongClickLabel="Edit or remove machine").padding(vertical=8.dp), horizontalArrangement=Arrangement.SpaceBetween) {
-                    Column(Modifier.weight(1f)) { Text(m.name); Text(m.category, style=MaterialTheme.typography.bodySmall) }
-                    Switch(checked=m.enabled, onCheckedChange={store.update(m.copy(enabled=it))}, enabled=store.start==0L)
+            LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) { items(store.machines, key={it.id}) { m ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal=12.dp, vertical=8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(m.name, style=MaterialTheme.typography.titleMedium)
+                                Text(m.category, style=MaterialTheme.typography.bodySmall)
+                                if(m.machineNumbers.isNotEmpty()) Text("Machine numbers: " + m.machineNumbers.joinToString(", ") { "#$it" }, style=MaterialTheme.typography.bodySmall)
+                            }
+                            Switch(checked=m.enabled, onCheckedChange={store.update(m.copy(enabled=it))}, enabled=store.start==0L)
+                        }
+                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick={editingMachine=m}) { Text("Edit") }
+                            TextButton(onClick={removingMachine=m}) { Text("Remove", color=MaterialTheme.colorScheme.error) }
+                        }
+                    }
                 }
             } }
         } else {
@@ -211,7 +229,7 @@ fun FitnessScreen(settingsOnly: Boolean = false, onBack: (() -> Unit)? = null) {
                     Text(fitnessTime(w.startedAt), style=MaterialTheme.typography.titleMedium)
                     Text("Ended ${fitnessTime(w.endedAt)}")
                     Text("${w.machines.size} machines · ${w.totalSets} sets · ${w.totalReps} reps · ${((w.endedAt-w.startedAt)/60000).coerceAtLeast(0)} min")
-                    w.machines.forEach { Text("${it.name}: ${it.summary()}") }
+                    w.machines.forEach { Text("${it.name}${it.selectedMachineNumber.takeIf { number -> number.isNotBlank() }?.let { number -> " (#$number)" }.orEmpty()}: ${it.summary()}") }
                 } } }
             }
         }
@@ -244,6 +262,26 @@ fun FitnessScreen(settingsOnly: Boolean = false, onBack: (() -> Unit)? = null) {
 }
 
 @Composable
+private fun MachineNumberPicker(machine: MachineLog, inWorkout: Boolean, onSelect: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    if(!inWorkout) {
+        Text("Machine numbers: " + machine.machineNumbers.joinToString(", ") { "#$it" }, style=MaterialTheme.typography.bodySmall)
+        return
+    }
+    Box {
+        TextButton(onClick={open=true}, enabled=!machine.done, contentPadding=PaddingValues(0.dp)) {
+            Text(if(machine.selectedMachineNumber.isBlank()) "Select machine number ▾" else "Machine #${machine.selectedMachineNumber} ▾")
+        }
+        DropdownMenu(expanded=open, onDismissRequest={open=false}) {
+            machine.machineNumbers.forEach { number ->
+                DropdownMenuItem(text={Text("Machine #$number")}, onClick={onSelect(number); open=false})
+            }
+            DropdownMenuItem(text={Text("Not recorded")}, onClick={onSelect(""); open=false})
+        }
+    }
+}
+
+@Composable
 private fun FitnessNumber(label: String, value: String, enabled: Boolean, modifier: Modifier, changed: (String)->Unit) {
     OutlinedTextField(value=value, onValueChange={if(it.length<=10) changed(it)}, label={Text(label)},
         singleLine=true, enabled=enabled, modifier=modifier, keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
@@ -252,11 +290,13 @@ private fun FitnessNumber(label: String, value: String, enabled: Boolean, modifi
 private fun AddFitnessMachine(unit: String, onDismiss: ()->Unit, onAdd: (MachineLog)->Unit) {
     var name by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("") }
+    var numbers by rememberSaveable { mutableStateOf("") }
     var weight by rememberSaveable { mutableStateOf("0") }
-    val machine = MachineLog("", name.trim(), category.trim(), weight=weight, unit=unit)
-    AlertDialog(onDismissRequest=onDismiss, title={Text("Add machine")}, text={Column {
+    val machine = MachineLog("", name.trim(), category.trim(), weight=weight, unit=unit).withMachineNumbers(parseMachineNumbers(numbers))
+    AlertDialog(onDismissRequest=onDismiss, title={Text("Add machine")}, text={Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(name, {name=it.take(80)}, label={Text("Machine name")}, singleLine=true)
         OutlinedTextField(category, {category=it.take(40)}, label={Text("Category (e.g. Legs)")}, singleLine=true)
+        MachineNumbersField(numbers) { numbers=it }
         FitnessNumber("Default weight ($unit)", weight, true, Modifier.fillMaxWidth()) {weight=it}
     }}, confirmButton={TextButton(enabled=name.isNotBlank() && category.isNotBlank() && machine.valid(),
         onClick={onAdd(machine.copy(id=UUID.randomUUID().toString()))}) {Text("Add")}},
@@ -267,6 +307,7 @@ private fun AddFitnessMachine(unit: String, onDismiss: ()->Unit, onAdd: (Machine
 private fun EditFitnessMachine(original: MachineLog, onDismiss: () -> Unit, onSave: (MachineLog) -> Unit) {
     var name by rememberSaveable { mutableStateOf(original.name) }
     var category by rememberSaveable { mutableStateOf(original.category) }
+    var numbers by rememberSaveable { mutableStateOf(original.machineNumbers.joinToString(", ")) }
     var weight by rememberSaveable { mutableStateOf(original.weight) }
     var sets by rememberSaveable { mutableStateOf(original.sets) }
     var reps by rememberSaveable { mutableStateOf(original.reps) }
@@ -275,11 +316,12 @@ private fun EditFitnessMachine(original: MachineLog, onDismiss: () -> Unit, onSa
     var incline by rememberSaveable { mutableStateOf(original.incline) }
     var distance by rememberSaveable { mutableStateOf(original.distance) }
     val edited = original.copy(name=name.trim(), category=category.trim(), weight=weight, sets=sets,
-        reps=reps, minutes=minutes, speed=speed, incline=incline, distance=distance)
+        reps=reps, minutes=minutes, speed=speed, incline=incline, distance=distance).withMachineNumbers(parseMachineNumbers(numbers))
     AlertDialog(onDismissRequest=onDismiss, title={Text("Edit machine")}, text={
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(name, {name=it.take(80)}, label={Text("Machine name")}, singleLine=true)
             OutlinedTextField(category, {category=it.take(40)}, label={Text("Category")}, singleLine=true)
+            MachineNumbersField(numbers) { numbers=it }
             if(original.treadmill) {
                 FitnessNumber("Minutes", minutes, true, Modifier.fillMaxWidth()) {minutes=it}
                 FitnessNumber("Speed (${if(original.distanceUnit=="mi") "mph" else "km/h"})", speed, true, Modifier.fillMaxWidth()) {speed=it}
@@ -295,4 +337,17 @@ private fun EditFitnessMachine(original: MachineLog, onDismiss: () -> Unit, onSa
         }
     }, confirmButton={TextButton(enabled=name.isNotBlank() && category.isNotBlank() && edited.valid(), onClick={onSave(edited)}) {Text("Save")}},
         dismissButton={TextButton(onClick=onDismiss) {Text("Cancel")}})
+}
+
+
+@Composable
+private fun MachineNumbersField(value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value=value, onValueChange={onChange(it.take(500))},
+        label={Text("Machine numbers (optional)")},
+        placeholder={Text("12, 15, A-02")},
+        supportingText={Text("Enter multiple equipment numbers separated by commas.")},
+        modifier=Modifier.fillMaxWidth(),
+        maxLines=3
+    )
 }
