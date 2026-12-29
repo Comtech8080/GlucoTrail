@@ -55,6 +55,33 @@ class FitnessModelsTest {
         assertFalse(next.done)
     }
 
+    @Test fun equipmentNumbersAreOptionalUniqueAndPreserveLabels() {
+        val numbers = parseMachineNumbers(" 012, #15; A-02, a-02\n 15, , 19 ")
+        assertEquals(listOf("012", "15", "A-02", "19"), numbers)
+        val m = defaultMachines().first().withMachineNumbers(numbers)
+        assertEquals(numbers, m.machineNumbers)
+        assertEquals("", m.selectedMachineNumber)
+        assertEquals("012", m.withMachineNumbers(listOf("012")).selectedMachineNumber)
+        assertEquals("A-02", m.copy(selectedMachineNumber="a-02").withMachineNumbers(numbers).selectedMachineNumber)
+        assertEquals("", m.copy(selectedMachineNumber="19").withMachineNumbers(listOf("012", "15")).selectedMachineNumber)
+        assertEquals(emptyList<String>(), m.withMachineNumbers(emptyList()).machineNumbers)
+    }
+
+    @Test fun equipmentSelectionAndRenamingPreserveHistoryAndResetBetweenSessions() {
+        val original = defaultMachines().first().withMachineNumbers(listOf("12", "15")).copy(selectedMachineNumber="15", done=true)
+        val workout = finishedMachineWorkout(1, 2, listOf(original))!!
+        val edited = original.copy(name="Seated chest press").withMachineNumbers(listOf("12", "18"))
+        val next = nextMachineWorkout(listOf(edited), listOf(workout)).single()
+        assertEquals(original.id, next.id)
+        assertEquals("Seated chest press", next.name)
+        assertEquals(listOf("12", "18"), next.machineNumbers)
+        assertEquals("", next.selectedMachineNumber)
+        assertEquals("15", workout.machines.single().selectedMachineNumber)
+        assertEquals("Chest Press", workout.machines.single().name)
+        assertTrue(nextMachineWorkout(emptyList(), listOf(workout)).isEmpty())
+        assertEquals("18", nextMachineWorkout(listOf(edited.withMachineNumbers(listOf("18"))), listOf(workout)).single().selectedMachineNumber)
+    }
+
     @Test fun defaultsAreUniqueAndGymIndependent() {
         val m = defaultMachines()
         assertEquals(15, m.size)
