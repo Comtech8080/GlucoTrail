@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
@@ -51,6 +52,8 @@ fun BackupSettingsScreen() {
 
     var summary by remember { mutableStateOf(AidexBackupManager.summary(context)) }
     var backups by remember { mutableStateOf<List<BackupEntry>>(emptyList()) }
+    var listError by remember { mutableStateOf<String?>(null) }
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var showPasswordDialog by remember { mutableStateOf(false) }
@@ -58,12 +61,29 @@ fun BackupSettingsScreen() {
     var restoreName by remember { mutableStateOf<String?>(null) }
 
     fun refresh() {
+        refreshJob?.cancel()
         summary = AidexBackupManager.summary(context)
-        scope.launch {
-            backups = withContext(Dispatchers.IO) {
-                runCatching { AidexBackupManager.listBackups(context) }
-                    .getOrDefault(emptyList())
+        backups = emptyList()
+        listError = null
+        refreshJob = scope.launch {
+            val (status, entries) = withContext(Dispatchers.IO) {
+                var status = AidexBackupManager.inspectBackupFolder(context)
+                val entries = if (status.access.canList) {
+                    runCatching { AidexBackupManager.listBackups(context) }.onFailure { error ->
+                        status = if (error is SecurityException) {
+                            BackupFolderStatus(BackupFolderAccess.RECONNECT_REQUIRED)
+                        } else {
+                            AidexBackupManager.inspectBackupFolder(context)
+                        }
+                    }
+                } else null
+                status to entries
             }
+            summary = AidexBackupManager.summary(context, status)
+            backups = entries?.getOrNull().orEmpty()
+            listError = if (entries?.isFailure == true && status.access.canList) {
+                "Could not list backups. Check that the selected folder is available, or reconnect it."
+            } else null
         }
     }
 
@@ -71,12 +91,17 @@ fun BackupSettingsScreen() {
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                AidexBackupManager.setBackupFolder(context, uri)
-                message = "Google Drive backup folder selected."
+            scope.launch {
+                busy = true
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { AidexBackupManager.setBackupFolder(context, uri) }
+                }
+                message = result.fold(
+                    onSuccess = { "Backup folder connected. Your saved password is unchanged." },
+                    onFailure = { "Could not use that folder: ${it.message ?: it.javaClass.simpleName}" }
+                )
+                busy = false
                 refresh()
-            }.onFailure {
-                message = "Could not use that folder: ${it.message ?: it.javaClass.simpleName}"
             }
         }
     }
@@ -107,7 +132,7 @@ fun BackupSettingsScreen() {
             fontWeight = FontWeight.Bold
         )
         Text(
-            "Back up GlucoTrail history, notes, optimized note photos, calibrations, sensor records and settings to a Google Drive folder. Backups are encrypted before they leave the phone.",
+            "Back up GlucoTrail history, notes, optimized note photos, calibrations, sensor records and settings to a selected storage folder, including cloud storage if supported by Android's folder picker. Backups are encrypted before they leave the phone.",
             style = MaterialTheme.typography.bodyMedium
         )
 
@@ -116,19 +141,26 @@ fun BackupSettingsScreen() {
                 Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Google Drive Backup", fontWeight = FontWeight.Bold)
+                Text("Backup Storage", fontWeight = FontWeight.Bold)
+                val access = summary.folderStatus.access
                 Text(
-                    if (summary.folderConfigured) {
-                        "Backup folder: Connected"
-                    } else {
-                        "Backup folder: Not selected"
-                    }
+                    access.message,
+                    color = if (access in listOf(BackupFolderAccess.RECONNECT_REQUIRED, BackupFolderAccess.READ_ONLY, BackupFolderAccess.UNAVAILABLE)) {
+                        MaterialTheme.colorScheme.error
+                    } else MaterialTheme.colorScheme.onSurface
                 )
+                summary.folderStatus.name?.takeIf { it.isNotBlank() }?.let { name ->
+                    Text("Folder: $name", style = MaterialTheme.typography.bodySmall)
+                }
                 OutlinedButton(
                     onClick = { folderPicker.launch(null) },
                     enabled = !busy
                 ) {
-                    Text(if (summary.folderConfigured) "Change Google Drive Folder" else "Choose Google Drive Folder")
+                    Text(when (access) {
+                        BackupFolderAccess.NOT_SELECTED -> "Choose Backup Folder"
+                        BackupFolderAccess.RECONNECT_REQUIRED, BackupFolderAccess.UNAVAILABLE -> "Reconnect Backup Folder"
+                        else -> "Change Backup Folder"
+                    })
                 }
 
                 Text(
@@ -166,8 +198,9 @@ fun BackupSettingsScreen() {
                     Switch(
                         checked = summary.autoEnabled,
                         onCheckedChange = { enabled ->
-                            if (enabled && !summary.folderConfigured) {
-                                message = "Choose a Google Drive folder first."
+                            if (enabled && !access.canBackUp) {
+                                message = access.message
+                                folderPicker.launch(null)
                             } else if (enabled && !summary.passphraseConfigured) {
                                 message = "Set a backup password first."
                                 showPasswordDialog = true
@@ -176,14 +209,22 @@ fun BackupSettingsScreen() {
                                 refresh()
                             }
                         },
-                        enabled = !busy
+                        enabled = !busy && access != BackupFolderAccess.CHECKING
+                    )
+                }
+
+                if (summary.autoEnabled && !access.canBackUp && access != BackupFolderAccess.CHECKING) {
+                    Text(
+                        "Automatic backups are paused until you reconnect a writable backup folder.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
 
                 Button(
                     onClick = {
                         when {
-                            !summary.folderConfigured -> folderPicker.launch(null)
+                            !access.canBackUp -> folderPicker.launch(null)
                             !summary.passphraseConfigured -> showPasswordDialog = true
                             else -> scope.launch {
                                 busy = true
@@ -200,10 +241,15 @@ fun BackupSettingsScreen() {
                             }
                         }
                     },
-                    enabled = !busy,
+                    enabled = !busy && access != BackupFolderAccess.CHECKING,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (busy) "Working..." else "Back Up Now")
+                    Text(when {
+                        busy -> "Working..."
+                        access == BackupFolderAccess.CHECKING -> "Checking folder..."
+                        !access.canBackUp -> "Connect Folder to Back Up"
+                        else -> "Back Up Now"
+                    })
                 }
 
                 if (summary.lastBackupAtMs > 0L) {
@@ -212,7 +258,7 @@ fun BackupSettingsScreen() {
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                summary.lastError?.takeIf { it.isNotBlank() }?.let {
+                summary.lastError?.takeIf { it.isNotBlank() && it != access.message }?.let {
                     Text(
                         it,
                         color = MaterialTheme.colorScheme.error,
@@ -229,7 +275,7 @@ fun BackupSettingsScreen() {
             ) {
                 Text("Restore", fontWeight = FontWeight.Bold)
                 Text(
-                    "On a new phone, choose the same Google Drive folder and enter the backup password. You can also open an individual .axbackup file.",
+                    "On a new phone, choose the same accessible backup folder and enter the backup password. You can also open an individual .axbackup file.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 OutlinedButton(
@@ -247,7 +293,13 @@ fun BackupSettingsScreen() {
                 if (summary.folderConfigured) {
                     HorizontalDivider()
                     Text("Backups in selected folder", fontWeight = FontWeight.SemiBold)
-                    if (backups.isEmpty()) {
+                    if (summary.folderStatus.access == BackupFolderAccess.CHECKING) {
+                        Text("Checking for backups...", style = MaterialTheme.typography.bodySmall)
+                    } else if (!summary.folderStatus.access.canList) {
+                        Text("Folder access is required to view saved backups.", style = MaterialTheme.typography.bodySmall)
+                    } else if (listError != null) {
+                        Text(listError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    } else if (backups.isEmpty()) {
                         Text("No GlucoTrail backups found.", style = MaterialTheme.typography.bodySmall)
                     } else {
                         backups.forEach { entry ->
@@ -295,6 +347,7 @@ fun BackupSettingsScreen() {
             onSave = { passphrase ->
                 runCatching {
                     BackupPassphraseStore.save(context, passphrase)
+                    AidexBackupScheduler.schedule(context)
                     showPasswordDialog = false
                     message = "Backup password saved securely on this phone."
                     refresh()
