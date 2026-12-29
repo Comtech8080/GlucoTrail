@@ -42,7 +42,6 @@ private val BpBlue = Color(0xFF75ADE3)
 private val BpInk = Color(0xFFF2F4F7)
 private val BpMuted = Color(0xFFB4BCC8)
 private val BpBackground = Color.Black
-private val BpRanges = listOf(7, 14, 30, 60, 90, 180)
 private fun bpDate(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
 
 @Composable
@@ -64,8 +63,8 @@ fun BloodPressureScreen(
     val context = LocalContext.current
     val db = remember { AidexHistoryDatabase(context.applicationContext) }
     var entries by remember { mutableStateOf(db.loadBloodPressure()) }
-    var pieDays by remember { mutableIntStateOf(7) }
-    var historyDays by remember { mutableIntStateOf(7) }
+    var pieRange by remember { mutableStateOf(BpRange.LAST_10) }
+    var historyRange by remember { mutableStateOf(BpRange.LAST_10) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var editing by remember { mutableStateOf<BloodPressureEntry?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
@@ -73,14 +72,12 @@ fun BloodPressureScreen(
     LaunchedEffect(reportActive) {
         if (reportActive) {
             entries = db.loadBloodPressure()
-            pieDays = 7
-            historyDays = 7
             while (true) { nowMs = System.currentTimeMillis(); delay(30_000L) }
         }
     }
     DisposableEffect(db) { onDispose { db.close() } }
-    val pieEntries = bpWindow(entries, pieDays, nowMs)
-    val history = bpWindow(entries, historyDays, nowMs)
+    val pieEntries = bpReadings(entries, pieRange, nowMs)
+    val history = bpReadings(entries, historyRange, nowMs)
     val latest = entries.filter { it.timestampMs <= nowMs }.maxByOrNull { it.timestampMs }
     BackHandler(enabled = reportActive && !editorOpen, onBack = onBack)
 
@@ -119,18 +116,18 @@ fun BloodPressureScreen(
             }
             item {
                 BpReportCard {
-                    BpRangeTitle("Pie chart", pieDays) { pieDays = it }
+                    BpRangeTitle("Pie chart", pieRange) { pieRange = it }
                     BpDistribution(pieEntries)
-                    Text("${pieEntries.size} readings in this period", color = reportMuted, style = MaterialTheme.typography.labelMedium)
+                    Text("${pieEntries.size} readings shown", color = reportMuted, style = MaterialTheme.typography.labelMedium)
                     BpCategoryInfo()
                 }
             }
             item {
                 BpReportCard {
-                    BpRangeTitle("History chart", historyDays) { historyDays = it }
+                    BpRangeTitle("History chart", historyRange) { historyRange = it }
                     if (history.isEmpty()) {
                         Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
-                            Text("No readings in this period", color = reportMuted)
+                            Text("No readings in this selection", color = reportMuted)
                         }
                     } else {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -139,7 +136,8 @@ fun BloodPressureScreen(
                             BpStat("Max", "${history.maxOf { it.systolic }}/${history.maxOf { it.diastolic }}", Modifier.weight(1f))
                         }
                         Text("mmHg · systolic / diastolic", color = reportMuted, style = MaterialTheme.typography.labelMedium)
-                        BpHistoryGraph(history, historyDays, nowMs)
+                        BpHistoryGraph(history, historyRange, nowMs)
+                        Text("${history.size} readings shown", color = reportMuted, style = MaterialTheme.typography.labelMedium)
                         Text("Solid: systolic   ·   Dashed: diastolic", color = reportMuted, style = MaterialTheme.typography.labelMedium)
                         Text("Min/max are calculated separately for each pressure.", color = reportMuted, style = MaterialTheme.typography.labelSmall)
                     }
@@ -204,7 +202,7 @@ private fun BpReportCard(modifier: Modifier = Modifier, content: @Composable Col
 }
 
 @Composable
-private fun BpRangeTitle(title: String, days: Int, onSelect: (Int) -> Unit) {
+private fun BpRangeTitle(title: String, range: BpRange, onSelect: (BpRange) -> Unit) {
     val reportModern = LocalTrailTheme.current.isModern
     val reportColors = MaterialTheme.colorScheme
     val reportBackground = if(reportModern) reportColors.background else Color.Black
@@ -219,10 +217,18 @@ private fun BpRangeTitle(title: String, days: Int, onSelect: (Int) -> Unit) {
         Text(title, style = MaterialTheme.typography.titleLarge)
         Box {
             TextButton(onClick = { open = true }, contentPadding = PaddingValues(0.dp)) {
-                Text("Last $days days  ▾", color = reportAccent, style = MaterialTheme.typography.bodyLarge)
+                Text("${range.label}  ▾", color = reportAccent, style = MaterialTheme.typography.bodyLarge)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                BpRanges.forEach { value -> DropdownMenuItem(text = { Text("Last $value days") }, onClick = { onSelect(value); open = false }) }
+                Text("By reading count", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                BpRange.values().filter { it.days == null }.forEach { value ->
+                    DropdownMenuItem(text = { Text(value.label) }, onClick = { onSelect(value); open = false })
+                }
+                HorizontalDivider()
+                Text("By date", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                BpRange.values().filter { it.days != null }.forEach { value ->
+                    DropdownMenuItem(text = { Text(value.label) }, onClick = { onSelect(value); open = false })
+                }
             }
         }
     }
@@ -315,7 +321,7 @@ private fun BpCategoryInfo() {
 }
 
 @Composable
-private fun BpHistoryGraph(entries: List<BloodPressureEntry>, days: Int, nowMs: Long) {
+private fun BpHistoryGraph(entries: List<BloodPressureEntry>, range: BpRange, nowMs: Long) {
     val reportModern = LocalTrailTheme.current.isModern
     val reportColors = MaterialTheme.colorScheme
     val reportBackground = if(reportModern) reportColors.background else Color.Black
@@ -325,10 +331,11 @@ private fun BpHistoryGraph(entries: List<BloodPressureEntry>, days: Int, nowMs: 
     val reportGrid = if(reportModern) reportColors.outlineVariant else Color(0xFF303640)
     val reportAccent = if(reportModern) reportColors.primary else BpBlue
 
-    val axisStart = nowMs - days.toLong() * 86_400_000L
+    val (axisStart, axisEnd) = bpChartBounds(entries, range, nowMs)
+    val axisSpan = (axisEnd - axisStart).coerceAtLeast(1L)
     val minValue = ((entries.minOf { minOf(it.systolic, it.diastolic) } - 20) / 20 * 20).coerceAtLeast(0)
     val maxValue = (ceil((entries.maxOf { maxOf(it.systolic, it.diastolic) } + 20) / 20.0) * 20).toInt().coerceAtLeast(minValue + 80)
-    Canvas(Modifier.fillMaxWidth().height(235.dp).semantics { contentDescription = "Blood pressure over the last $days days. ${entries.size} readings. Values listed in reading history below." }) {
+    Canvas(Modifier.fillMaxWidth().height(235.dp).semantics { contentDescription = "Blood pressure: ${range.label}. ${entries.size} readings. Values listed in reading history below." }) {
         val left = 32.dp.toPx()
         val top = 22.dp.toPx()
         val right = size.width - 12.dp.toPx()
@@ -336,7 +343,7 @@ private fun BpHistoryGraph(entries: List<BloodPressureEntry>, days: Int, nowMs: 
         val width = (right - left).coerceAtLeast(1f)
         val height = (bottom - top).coerceAtLeast(1f)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = reportMuted.toArgb(); textSize = 10.sp.toPx() }
-        fun x(time: Long): Float = left + ((time - axisStart).toDouble() / (nowMs - axisStart)).toFloat() * width
+        fun x(time: Long): Float = left + ((time - axisStart).toDouble() / axisSpan).toFloat() * width
         fun y(value: Int): Float = bottom - (value - minValue).toFloat() / (maxValue - minValue) * height
         drawRect(reportSurface, Offset(left, top), Size(width, height))
         for (i in 0..4) {
@@ -345,11 +352,17 @@ private fun BpHistoryGraph(entries: List<BloodPressureEntry>, days: Int, nowMs: 
             paint.textAlign = Paint.Align.RIGHT
             drawContext.canvas.nativeCanvas.drawText("$value", left - 5.dp.toPx(), y(value) + 3.dp.toPx(), paint)
         }
-        val formatter = SimpleDateFormat("MMM d", Locale.getDefault())
-        for (i in 0..3) {
-            val time = axisStart + (nowMs - axisStart) * i / 3
+        val datePattern = when {
+            axisSpan >= 180L * 86_400_000L -> "MMM yy"
+            axisSpan <= 86_400_000L -> "MMM d HH:mm"
+            else -> "MMM d"
+        }
+        val formatter = SimpleDateFormat(datePattern, Locale.getDefault())
+        val intervals = if (axisSpan <= 86_400_000L) 1 else 3
+        for (i in 0..intervals) {
+            val time = axisStart + axisSpan * i / intervals
             drawLine(reportGrid, Offset(x(time), top), Offset(x(time), bottom), 1.dp.toPx())
-            paint.textAlign = when (i) { 0 -> Paint.Align.LEFT; 3 -> Paint.Align.RIGHT; else -> Paint.Align.CENTER }
+            paint.textAlign = when (i) { 0 -> Paint.Align.LEFT; intervals -> Paint.Align.RIGHT; else -> Paint.Align.CENTER }
             drawContext.canvas.nativeCanvas.drawText(formatter.format(Date(time)), x(time), bottom + 19.dp.toPx(), paint)
         }
         val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))

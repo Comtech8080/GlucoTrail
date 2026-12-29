@@ -28,6 +28,30 @@ class BloodPressureReportMathTest {
             assertTrue(result.all { it in 0..100 })
         }
     }
+    @Test fun recordRangesIncludeOlderReadingsButExcludeFutureEntries() {
+        val day = 86_400_000L
+        val now = 500L * day
+        val records = (1L..25L).map { id -> BloodPressureEntry(id, now - (30L + id) * day, 120, 80) } +
+            BloodPressureEntry(26, now + day, 120, 80)
+        assertEquals(listOf(5L, 4L, 3L, 2L, 1L), bpReadings(records, BpRange.LAST_5, now).map { it.id })
+        assertEquals(10, bpReadings(records, BpRange.LAST_10, now).size)
+        assertEquals(20, bpReadings(records, BpRange.LAST_20, now).size)
+        assertEquals(25, bpReadings(records, BpRange.ALL, now).size)
+        assertTrue(bpReadings(records, BpRange.DAYS_7, now).isEmpty())
+        assertEquals(3, bpReadings(records.take(3), BpRange.LAST_10, now).size)
+        assertTrue(bpReadings(emptyList(), BpRange.ALL, now).isEmpty())
+    }
+
+    @Test fun recordBoundsSpanSelectedDatesAndSingleReadingHasNonzeroSpan() {
+        val day = 86_400_000L
+        val now = 100L * day
+        val records = listOf(BloodPressureEntry(1, 10L * day, 120, 80), BloodPressureEntry(2, 40L * day, 120, 80))
+        assertEquals((10L * day) to (40L * day), bpChartBounds(records, BpRange.LAST_10, now))
+        assertEquals((now - 7L * day) to now, bpChartBounds(records, BpRange.DAYS_7, now))
+        val (start, end) = bpChartBounds(records.take(1), BpRange.LAST_5, now)
+        assertTrue(start < records.first().timestampMs && end > records.first().timestampMs)
+    }
+
     @Test fun windowsExcludeOldAndFutureEntriesAndSortByTime() {
         val now = 200L * 86_400_000L
         val start = now - 7L * 86_400_000L
