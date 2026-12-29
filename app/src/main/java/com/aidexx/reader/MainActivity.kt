@@ -7109,9 +7109,7 @@ private fun GlucoseHero(
         else -> "$minutesAgo minutes ago"
     }
 
-    val remainingMinutes = (15 * 24 * 60 - reading.sensorMinute).coerceAtLeast(0)
-    val remainingDays = remainingMinutes / (24 * 60)
-    val remainingHours = (remainingMinutes % (24 * 60)) / 60
+    val sensorExpiry = SensorExpiry.fromSensorMinute(reading.sensorMinute)
 
     /*
      * Current glucose status colors:
@@ -7159,6 +7157,27 @@ private fun GlucoseHero(
     val modern = LocalTrailTheme.current.isModern
     val statusContentColor = if (displayedMmol <= 3.0) Color.White else Color.Black
     val heroContentColor = if(modern) MaterialTheme.colorScheme.onSurface else statusContentColor
+    val heroContainerColor = if (modern) MaterialTheme.colorScheme.surfaceVariant else heroColor
+    val expiryBannerColor = Color(0xFF3C1116)
+    val expiryLightRed = Color(0xFFFFA29D)
+    val expiryDarkRed = Color(0xFF760B13)
+
+    // Prefer red text directly on the existing hero; on similar-colored glucose
+    // cards, use a burgundy backing rather than altering the glucose status color.
+    fun contrastWithHero(color: Color): Float {
+        val foreground = color.luminance()
+        val background = heroContainerColor.luminance()
+        return (max(foreground, background) + 0.05f) /
+            (min(foreground, background) + 0.05f)
+    }
+    val directExpiryColor = listOf(expiryDarkRed, expiryLightRed)
+        .firstOrNull { contrastWithHero(it) >= 4.5f }
+    val expiryTextColor = directExpiryColor ?: expiryLightRed
+    val expiryTextModifier = if (directExpiryColor == null) {
+        Modifier.background(expiryBannerColor, RoundedCornerShape(5.dp))
+            .padding(horizontal = 4.dp, vertical = 1.dp)
+    } else Modifier
+
     val statusLabel = when {
         reading.isWarmup -> "Warming up"
         minutesAgo >= 5 -> "Stale reading"
@@ -7176,7 +7195,7 @@ private fun GlucoseHero(
         colors =
             CardDefaults.cardColors(
                 containerColor =
-                    if(modern) MaterialTheme.colorScheme.surfaceVariant else heroColor,
+                    heroContainerColor,
                 contentColor =
                     heroContentColor
             )
@@ -7190,7 +7209,9 @@ private fun GlucoseHero(
         ) {
             Text(
                 sensor.name,
-                color = heroContentColor.copy(alpha = 0.72f),
+                modifier = if (sensorExpiry.showWarning) expiryTextModifier else Modifier,
+                color = if (sensorExpiry.showWarning) expiryTextColor
+                    else heroContentColor.copy(alpha = 0.72f),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold
             )
@@ -7260,12 +7281,11 @@ private fun GlucoseHero(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        if (remainingDays > 0) {
-                            "${remainingDays}d ${remainingHours}h remaining"
-                        } else {
-                            "${remainingHours}h remaining"
-                        },
-                        color = heroContentColor.copy(alpha = 0.72f),
+                        sensorExpiry.remainingText,
+                        modifier = if (sensorExpiry.showWarning) expiryTextModifier else Modifier,
+                        color = if (sensorExpiry.showWarning) expiryTextColor
+                            else heroContentColor.copy(alpha = 0.72f),
+                        fontWeight = if (sensorExpiry.showWarning) FontWeight.Bold else null,
                         style = MaterialTheme.typography.bodySmall
                     )
 
@@ -7363,6 +7383,35 @@ private fun GlucoseHero(
                                     .bodyMedium,
                             fontWeight =
                                 FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            sensorExpiry.bannerText?.let { warning ->
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = expiryBannerColor,
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_sensor_expiry_warning),
+                            contentDescription = null,
+                            tint = expiryLightRed,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            warning,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
