@@ -541,7 +541,7 @@ private fun AidexApp(vm: AidexViewModel) {
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            "Glucose  ›"
+                                            "Glucose & Calibration  ›"
                                         )
                                     },
                                     onClick = {
@@ -565,38 +565,6 @@ private fun AidexApp(vm: AidexViewModel) {
         
                                         screen =
                                             Screen.SETTINGS_GLUCORING
-                                    }
-                                )
-        
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (
-                                                calibrationEvents
-                                                    .lastOrNull()
-                                                    ?.offsetMgDl !=
-                                                null &&
-                                                calibrationEvents
-                                                    .lastOrNull()
-                                                    ?.offsetMgDl !=
-                                                0
-                                            ) {
-                                                "Calibration ✓"
-                                            } else {
-                                                "Calibration"
-                                            }
-                                        )
-                                    },
-                                    enabled =
-                                        rawSelectedSensor
-                                            ?.reading !=
-                                        null,
-                                    onClick = {
-                                        settingsExpanded =
-                                            false
-        
-                                        showCalibrationDialog =
-                                            true
                                     }
                                 )
         
@@ -955,7 +923,10 @@ private fun AidexApp(vm: AidexViewModel) {
                             onEditLimits = {
                                 showGlucoseLimitsDialog =
                                     true
-                            }
+                            },
+                            calibrationOffsetMgDl = calibrationEvents.lastOrNull()?.offsetMgDl,
+                            calibrationAvailable = rawSelectedSensor?.reading != null,
+                            onOpenCalibration = { showCalibrationDialog = true }
                         )
 
                     Screen.SETTINGS_BACKUP ->
@@ -2231,22 +2202,23 @@ private fun GlucoseSettingsScreen(
         (
             GlucoseUnit
         ) -> Unit,
-    onEditLimits: () -> Unit
+    onEditLimits: () -> Unit,
+    calibrationOffsetMgDl: Int?,
+    calibrationAvailable: Boolean,
+    onOpenCalibration: () -> Unit
 ) {
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
-                .padding(
-                    top =
-                        4.dp
-                )
+                .verticalScroll(rememberScrollState())
+                .padding(top = 4.dp, bottom = 24.dp)
     ) {
         SettingsPageHeader(
             title =
-                "Glucose",
+                "Glucose & Calibration",
             description =
-                "Choose how glucose is displayed and configure your target limits."
+                "Choose how glucose is displayed, configure target limits and manage sensor calibration."
         )
 
         Text(
@@ -2364,6 +2336,43 @@ private fun GlucoseSettingsScreen(
             Text(
                 "Edit Glucose Limits"
             )
+        }
+
+        Spacer(Modifier.height(18.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(18.dp))
+
+        Text(
+            "Calibration",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(6.dp))
+
+        val offset = calibrationOffsetMgDl ?: 0
+        val adjustment = if (offset > 0) "+" else ""
+        Text(
+            if (offset == 0) {
+                "No active adjustment"
+            } else {
+                "Current adjustment: $adjustment${glucoseUnit.formatGlucoseFromMgDl(offset.toDouble())}"
+            },
+            style = MaterialTheme.typography.bodyMedium
+        )
+        if (!calibrationAvailable) {
+            Text(
+                "Select a sensor with a reading to open calibration.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onOpenCalibration,
+            enabled = calibrationAvailable,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Sensor Calibration")
         }
     }
 }
