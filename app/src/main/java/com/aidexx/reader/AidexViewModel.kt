@@ -127,8 +127,8 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
         if (key == "replacement_sensor_serial") {
             _replacementSerial.value = prefs.getString("replacement_sensor_serial", null)
         }
-        if (key == "replacement_auto_handover") {
-            _autoHandoverEnabled.value = prefs.getBoolean("replacement_auto_handover", false)
+        if (key == "replacement_auto_handover" || key == "replacement_sensor_serial") {
+            _autoHandoverEnabled.value = automaticHandoverPreference()
         }
         if (key == "glucoring_enabled") {
             val enabled = prefs.getBoolean("glucoring_enabled", true)
@@ -140,9 +140,11 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
         prefs.getString("replacement_sensor_serial", null)
     )
     val replacementSerial: StateFlow<String?> = _replacementSerial.asStateFlow()
-    private val _autoHandoverEnabled = MutableStateFlow(
-        prefs.getBoolean("replacement_auto_handover", false)
-    )
+    private fun automaticHandoverPreference(): Boolean =
+        prefs.getString("replacement_sensor_serial", null) != null &&
+            prefs.getBoolean("replacement_auto_handover", true)
+
+    private val _autoHandoverEnabled = MutableStateFlow(automaticHandoverPreference())
     val autoHandoverEnabled: StateFlow<Boolean> = _autoHandoverEnabled.asStateFlow()
 
     fun setAutoHandoverEnabled(enabled: Boolean) {
@@ -185,12 +187,14 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit()
             .putString("replacement_sensor_serial", serial)
             .putString("replacement_sensor_address", address)
+            .putBoolean("replacement_auto_handover", true)
             .putString("overlap_old_serial", _selectedSerial.value)
             .putString("overlap_new_serial", serial)
             .apply()
         _overlapOldSerial.value = _selectedSerial.value
         _overlapNewSerial.value = serial
         _replacementSerial.value = serial
+        _autoHandoverEnabled.value = true
         AlarmMonitorController.sync(
             getApplication<Application>(),
             reason = "replacement_sensor_configured"
@@ -212,6 +216,19 @@ class AidexViewModel(app: Application) : AndroidViewModel(app) {
             reason = "replacement_sensor_cleared"
         )
     }
+
+    /**
+     * Dashboard standby status. Fail closed on missing/unverified data so the
+     * expiry warning returns if the replacement stops reporting or is removed.
+     */
+    suspend fun replacementReadyForExpiryWarning(primary: String, replacement: String): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                com.aidexx.reader.data.SensorHandover.readyReplacement(
+                    getApplication<Application>(), historyDb, primary, replacement
+                )?.let { !SensorExpiry.fromSensorMinute(it.sensorMinute).showWarning } == true
+            }.getOrDefault(false)
+        }
 
     /** Compare two independently saved raw sensor streams, never autocalibrate. */
     fun handoverStatus(): String = com.aidexx.reader.data.SensorHandover.diagnostic(getApplication<Application>())
