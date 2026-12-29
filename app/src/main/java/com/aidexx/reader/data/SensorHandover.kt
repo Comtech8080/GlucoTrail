@@ -50,6 +50,53 @@ object SensorHandover {
     fun diagnostic(context: Context): String = prefs(context).getString("handover_status", null)
         ?: "Waiting for the monitoring service to evaluate handover"
 
+    private fun identityVerified(
+        database: AidexHistoryDatabase, primary: String, replacement: String, address: String?
+    ): Boolean {
+        if (primary.equals(replacement, true) || address.isNullOrBlank()) return false
+        val sensors = database.loadSavedSensors()
+        val oldAddress = sensors.firstOrNull { it.serial.equals(primary, true) }?.address
+        return !oldAddress.isNullOrBlank() &&
+            !address.equals(oldAddress, true) &&
+            address.equals(sensors.firstOrNull { it.serial.equals(replacement, true) }?.address, true)
+    }
+
+    private fun isCurrentVerifiedReplacement(
+        reading: AidexReading, candidates: List<SensorHandoverPolicy.Sample>, now: Long
+    ): Boolean = SensorOverlapComparison.eligible(reading, now) &&
+        candidates.any {
+            it.minute == reading.sensorMinute &&
+                it.atMs in (now - SensorHandoverPolicy.REPLACEMENT_MAX_AGE_MS)..now
+        }
+
+    /**
+     * Return a verified standby reading, even while the old sensor is still
+     * reporting. Identical identity and live-continuity rules to promotion.
+     * This is read-only and never switches sensors or alters alarm state.
+     */
+    @Synchronized
+    fun readyReplacement(
+        context: Context, database: AidexHistoryDatabase, primary: String, replacement: String
+    ): AidexReading? {
+        val p = prefs(context)
+        if (!p.getString("selected_sensor_serial", null).equals(primary, true) ||
+            !p.getString("replacement_sensor_serial", null).equals(replacement, true) ||
+            !p.getBoolean("replacement_auto_handover", true)) return null
+        val address = p.getString("replacement_sensor_address", null)
+        if (!identityVerified(database, primary, replacement, address)) return null
+        val now = System.currentTimeMillis()
+        val candidates = decode(p.getString(key(replacement), null))
+        if (!SensorHandoverPolicy.replacementReadiness(now, candidates).ready) return null
+        val reading = database.loadLatestVerifiedReading(replacement) ?: return null
+        if (!isCurrentVerifiedReplacement(reading, candidates, now)) return null
+        // A manual removal, slot change or disabled handover invalidates readiness.
+        if (!p.getString("selected_sensor_serial", null).equals(primary, true) ||
+            !p.getString("replacement_sensor_serial", null).equals(replacement, true) ||
+            p.getString("replacement_sensor_address", null) != address ||
+            !p.getBoolean("replacement_auto_handover", true)) return null
+        return reading
+    }
+
     @Synchronized
     fun evaluate(context: Context, database: AidexHistoryDatabase): Boolean {
         val p = prefs(context)
@@ -61,12 +108,8 @@ object SensorHandover {
                 p.edit().putString("handover_status", reason).apply()
             return false
         }
-        if (!p.getBoolean("replacement_auto_handover", false)) return blocked("Automatic handover disabled")
-        val sensors = database.loadSavedSensors()
-        val oldAddress = sensors.firstOrNull { it.serial.equals(primary, true) }?.address
-        if (primary.equals(next, true) || address.isNullOrBlank() || oldAddress.isNullOrBlank() ||
-            address.equals(oldAddress, true) ||
-            !address.equals(sensors.firstOrNull { it.serial.equals(next, true) }?.address, true))
+        if (!p.getBoolean("replacement_auto_handover", true)) return blocked("Automatic handover disabled")
+        if (!identityVerified(database, primary, next, address))
             return blocked("Replacement identity not verified")
         val now = System.currentTimeMillis()
         val oldLast = database.loadLatestVerifiedReading(primary)?.receivedAtMs
@@ -79,14 +122,13 @@ object SensorHandover {
         if (!decision.ready) return blocked("${decision.reason} • primary age: $oldAge min • replacement age: $newAge min • verified: ${decision.sampleCount}/3")
         val latest = database.loadLatestVerifiedReading(next)
             ?: return blocked("Replacement history unavailable")
-        if (!SensorOverlapComparison.eligible(latest, now) ||
-            candidates.none { it.minute == latest.sensorMinute && it.atMs in (now - SensorHandoverPolicy.REPLACEMENT_MAX_AGE_MS)..now })
+        if (!isCurrentVerifiedReplacement(latest, candidates, now))
             return blocked("Waiting for current verified replacement reading")
         // Check the configuration again before publishing the new primary.
         if (p.getString("selected_sensor_serial", null) != primary ||
             p.getString("replacement_sensor_serial", null) != next ||
             p.getString("replacement_sensor_address", null) != address ||
-            !p.getBoolean("replacement_auto_handover", false)) return false
+            !p.getBoolean("replacement_auto_handover", true)) return false
         p.edit().putString("overlap_old_serial", primary)
             .putString("overlap_new_serial", next)
             .putString(PrimarySensorTimeline.PREF_KEY, PrimarySensorTimeline.change(

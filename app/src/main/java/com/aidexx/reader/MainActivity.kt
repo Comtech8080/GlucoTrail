@@ -7109,7 +7109,23 @@ private fun GlucoseHero(
         else -> "$minutesAgo minutes ago"
     }
 
-    val sensorExpiry = SensorExpiry.fromSensorMinute(reading.sensorMinute)
+    val replacementSerial by vm.replacementSerial.collectAsState()
+    val autoHandoverEnabled by vm.autoHandoverEnabled.collectAsState()
+    val nearExpiry = SensorExpiry.fromSensorMinute(reading.sensorMinute).showWarning
+    var replacementReady by remember(sensor.serial, replacementSerial, autoHandoverEnabled, nearExpiry) {
+        mutableStateOf(false)
+    }
+    // Re-evaluate while the expiring primary is displayed, even if it stops
+    // sending packets. A stale/removed/unready replacement restores the warning.
+    LaunchedEffect(sensor.serial, replacementSerial, autoHandoverEnabled, nearExpiry) {
+        val replacement = replacementSerial
+        if (!nearExpiry || !autoHandoverEnabled || replacement == null) return@LaunchedEffect
+        while (true) {
+            replacementReady = vm.replacementReadyForExpiryWarning(sensor.serial, replacement)
+            delay(15_000L)
+        }
+    }
+    val sensorExpiry = SensorExpiry.fromSensorMinute(reading.sensorMinute, replacementReady)
 
     /*
      * Current glucose status colors:

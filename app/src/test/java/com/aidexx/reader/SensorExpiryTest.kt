@@ -52,6 +52,29 @@ class SensorExpiryTest {
         assertNull(SensorExpiry.fromSensorMinute(60).bannerText)
     }
 
+    @Test fun readyReplacementSuppressesWarningButKeepsPrimaryCountdown() {
+        val expiry = SensorExpiry.fromSensorMinute(lifetime - 1800, replacementReady = true)
+        assertFalse(expiry.showWarning)
+        assertNull(expiry.bannerText)
+        assertEquals("1d 6h remaining", expiry.remainingText)
+    }
+
+    @Test fun readyReplacementSuppressesExpiredPrimaryBanner() {
+        val expiry = SensorExpiry.fromSensorMinute(lifetime, replacementReady = true)
+        assertFalse(expiry.showWarning)
+        assertNull(expiry.bannerText)
+        assertEquals("Expired", expiry.remainingText)
+    }
+
+    @Test fun lostOrRemovedReplacementRestoresWarning() {
+        val primaryMinute = lifetime - 1800
+        assertFalse(SensorExpiry.fromSensorMinute(primaryMinute, replacementReady = true).showWarning)
+        val expiry = SensorExpiry.fromSensorMinute(primaryMinute, replacementReady = false)
+        assertTrue(expiry.showWarning)
+        assertEquals("Sensor expires soon · 1d 6h left", expiry.bannerText)
+        assertEquals("Sensor expired", SensorExpiry.fromSensorMinute(lifetime, false).bannerText)
+    }
+
     @Test fun invalidNegativeMinuteCannotTriggerWarning() {
         val expiry = SensorExpiry.fromSensorMinute(Int.MIN_VALUE)
         assertEquals(lifetime, expiry.remainingMinutes)

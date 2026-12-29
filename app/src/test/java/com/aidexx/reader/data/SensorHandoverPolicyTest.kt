@@ -41,6 +41,20 @@ class SensorHandoverPolicyTest {
         assertFalse(SensorHandoverPolicy.evaluate(now, now - 900_000,
             samples().map { it.copy(atMs = now) }).ready)
     }
+    @Test fun verifiedStandbyCanBeReadyBeforePrimaryStops() {
+        assertTrue(SensorHandoverPolicy.replacementReadiness(now, samples()).ready)
+        assertFalse(SensorHandoverPolicy.evaluate(now, now - 60_000, samples()).ready)
+        assertTrue(SensorHandoverPolicy.evaluate(now, now - 900_000, samples()).ready)
+    }
+
+    @Test fun replacementLosesReadinessAsLiveSamplesBecomeStale() {
+        assertTrue(SensorHandoverPolicy.replacementReadiness(now, samples()).ready)
+        assertFalse(SensorHandoverPolicy.replacementReadiness(now + 5 * 60_000, samples()).ready)
+        assertFalse(SensorHandoverPolicy.replacementReadiness(now, samples().take(2)).ready)
+        assertFalse(SensorHandoverPolicy.replacementReadiness(now,
+            samples().map { it.copy(atMs = now) }).ready)
+    }
+
     @Test fun twoSamplesCannotPromote() {
         assertFalse(SensorHandoverPolicy.evaluate(now, now - 900_000, samples().take(2)).ready)
     }

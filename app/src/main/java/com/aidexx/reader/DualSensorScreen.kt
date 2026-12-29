@@ -114,7 +114,7 @@ fun DualSensorScreen(vm: AidexViewModel, onStartReplacement: () -> Unit) {
                 Switch(checked = autoHandover, onCheckedChange = vm::setAutoHandoverEnabled)
             }
             Text("Handover status: ${vm.handoverStatus()}", style = MaterialTheme.typography.bodyMedium)
-            Text("When enabled, GlucoTrail may switch after the old sensor has no valid reading for 15 minutes and the new sensor has multiple recent verified readings. Loss of Bluetooth is not proof of expiry.", style = MaterialTheme.typography.bodySmall)
+            Text("Automatic handover is enabled when you add a replacement. The dashboard expiry warning clears once the replacement has recent verified readings and returns if it is no longer ready. The old sensor stays primary until it has no valid reading for 15 minutes and the new sensor has multiple recent verified readings. Loss of Bluetooth is not proof of expiry.", style = MaterialTheme.typography.bodySmall)
         }
         status?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
 

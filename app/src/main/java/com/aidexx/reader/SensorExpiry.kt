@@ -5,8 +5,11 @@ package com.aidexx.reader
  * lifetime and sensor-minute clock as the existing glucose hero. No changes
  * to sensor monitoring, glucose alarms or replacement/handover policy.
  */
-internal data class SensorExpiry private constructor(val remainingMinutes: Int) {
-    val showWarning: Boolean get() = remainingMinutes < WARNING_MINUTES
+internal data class SensorExpiry private constructor(
+    val remainingMinutes: Int,
+    private val replacementReady: Boolean
+) {
+    val showWarning: Boolean get() = !replacementReady && remainingMinutes < WARNING_MINUTES
 
     private val shortTime: String
         get() {
@@ -24,16 +27,19 @@ internal data class SensorExpiry private constructor(val remainingMinutes: Int) 
 
     val bannerText: String?
         get() = when {
+            !showWarning -> null
             remainingMinutes == 0 -> "Sensor expired"
-            showWarning -> "Sensor expires soon · $shortTime left"
-            else -> null
+            else -> "Sensor expires soon · $shortTime left"
         }
 
     companion object {
         private const val LIFETIME_MINUTES = 15 * 24 * 60
         private const val WARNING_MINUTES = 2 * 24 * 60
 
-        fun fromSensorMinute(sensorMinute: Int): SensorExpiry =
-            SensorExpiry((LIFETIME_MINUTES - sensorMinute.coerceAtLeast(0)).coerceAtLeast(0))
+        fun fromSensorMinute(sensorMinute: Int, replacementReady: Boolean = false): SensorExpiry =
+            SensorExpiry(
+                (LIFETIME_MINUTES - sensorMinute.coerceAtLeast(0)).coerceAtLeast(0),
+                replacementReady
+            )
     }
 }
